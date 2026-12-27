@@ -15,9 +15,7 @@ class LinkRepository:
     def normalize_kind(cls, kind: str | None, situation: str = "") -> str:
         k = (kind or "").strip().lower()
         if k in cls.VALID_KINDS:
-            if k == "quote":
-                return "quote"
-            return k if situation.strip() else "quote"
+            return k
         return "quote" if not situation.strip() else "link"
 
     @staticmethod
