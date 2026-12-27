@@ -23,7 +23,7 @@ class DatabaseView(ft.Column):
         self.status_filter = "all"   # "all", "hard", "mid", "easy"
         self.special_filter = "all"  # "all", "new", "ref", "ai"
         self.tag_filter = "all"      # "all" или конкретный тег
-        self.visible_groups_limit = self.PAGE_SIZE
+        self.visible_cards_limit = self.PAGE_SIZE
         self.add_kind = "link"
 
         self.search_input = ft.TextField(
@@ -53,7 +53,7 @@ class DatabaseView(ft.Column):
             on_click=self._toggle_add_form,
         )
 
-        # 1. Фильтр по типу карточки (теперь включает 📍 Связки и комбинируется с тегами)
+        # 1. Фильтр по типу карточки
         self.kind_filter_tabs = ft.SegmentedButton(
             selected={"all"},
             allow_multiple_selection=False,
@@ -213,7 +213,7 @@ class DatabaseView(ft.Column):
         self.filter_tabs.selected = {"all"}
         self.special_filter = "all"
         self.tag_filter = "all"
-        self.visible_groups_limit = self.PAGE_SIZE
+        self.visible_cards_limit = self.PAGE_SIZE
 
     def _open_ai_generate_dialog(self, e):
         if not self.ai.is_configured:
@@ -347,7 +347,6 @@ class DatabaseView(ft.Column):
         else:
             self.tag_filter_row.visible = True
 
-            # Кнопка выбора/сброса #тега (работает поверх любого типа карточки: Цитаты, Вопросы, Связки)
             if tags:
                 has_tag = (self.tag_filter != "all")
                 tag_btn_label = f"🏷️ #{self.tag_filter} ▾" if has_tag else f"🏷️ Теги ({len(tags)}) ▾"
@@ -395,8 +394,11 @@ class DatabaseView(ft.Column):
 
     def _rebuild_tag_suggestions(self):
         """Живая подсказка похожих тегов по последнему вводимому слову после запятой."""
+        from UI.edit_dialog import DEFAULT_HUMOR_TAGS
+
         self.quick_tags_row.controls.clear()
-        all_tags = self.repo.get_all_tags()
+        all_tags = sorted(set(self.repo.get_all_tags()) | set(DEFAULT_HUMOR_TAGS))
+
         if not all_tags:
             self.quick_tags_row.visible = False
             return
@@ -411,10 +413,11 @@ class DatabaseView(ft.Column):
                 t for t in all_tags
                 if typing_fragment in t.lower() and t.lower() not in already_selected
             ]
-            # Сначала те, что начинаются с введённых букв, затем содержащие их в середине
             matched.sort(key=lambda t: (0 if t.lower().startswith(typing_fragment) else 1, t.lower()))
         else:
-            matched = [t for t in all_tags if t.lower() not in already_selected]
+            humor_first = [t for t in DEFAULT_HUMOR_TAGS if t.lower() not in already_selected]
+            others = [t for t in all_tags if t.lower() not in already_selected and t not in DEFAULT_HUMOR_TAGS]
+            matched = humor_first + others
 
         if not matched:
             self.quick_tags_row.visible = False
@@ -477,7 +480,7 @@ class DatabaseView(ft.Column):
         self.render(reset_limit=True)
 
     def _load_more(self, e):
-        self.visible_groups_limit += self.PAGE_SIZE
+        self.visible_cards_limit += self.PAGE_SIZE
         self.render(reset_limit=False)
 
     async def _add_link(self, e):
@@ -705,7 +708,7 @@ class DatabaseView(ft.Column):
 
     def render(self, reset_limit: bool = False):
         if reset_limit:
-            self.visible_groups_limit = self.PAGE_SIZE
+            self.visible_cards_limit = self.PAGE_SIZE
 
         self._rebuild_tag_chips()
         self.db_list_view.controls.clear()
@@ -752,16 +755,18 @@ class DatabaseView(ft.Column):
             self._page.update()
             return
 
-        # Считаем лимит строго по количеству карточек, а не по числу групп
-        limited_links = filtered_links[: self.visible_groups_limit]
-
+        # Сначала группируем все отфильтрованные карточки, чтобы группы не разрывались между страницами
         grouped: dict[tuple[str, str], list[SituationPhraseLink]] = {}
-        for item in limited_links:
+        for item in filtered_links:
             k = getattr(item, "kind", "link")
             group_key = ("quote", "") if k == "quote" else (k, item.situation)
             grouped.setdefault(group_key, []).append(item)
 
+        shown_cards = 0
         for (group_kind, sit), items in grouped.items():
+            if shown_cards >= self.visible_cards_limit:
+                break
+
             phrase_cards = [self._build_phrase_card(it) for it in items]
 
             if group_kind == "quote":
@@ -822,8 +827,9 @@ class DatabaseView(ft.Column):
                     ], spacing=8),
                 )
             )
+            shown_cards += len(items)
 
-        remaining = len(filtered_links) - len(limited_links)
+        remaining = len(filtered_links) - shown_cards
         if remaining > 0:
             self.db_list_view.controls.append(
                 ft.OutlinedButton(
@@ -833,4 +839,3 @@ class DatabaseView(ft.Column):
             )
 
         self._page.update()
-

@@ -4,6 +4,7 @@ import flet as ft
 from models.link_model import SituationPhraseLink
 from core.defaults import DEFAULT_LINKS
 
+
 class LinkRepository:
     VALID_KINDS = ("link", "qa", "quote")
 
@@ -348,9 +349,20 @@ class LinkRepository:
                 return idx
         return None
 
-    async def adjust_weight(self, mode: str, prompt: str, delta: int):
+    async def adjust_weight(
+        self,
+        mode: str,
+        prompt: str,
+        delta: int,
+        kind_filter: str = "all",
+        tag_filter: str = "all",
+    ):
         changed = False
         for item in self.links:
+            if kind_filter != "all" and item.kind != kind_filter:
+                continue
+            if tag_filter and tag_filter != "all" and tag_filter not in item.tags:
+                continue
             if mode == "sit_to_phr":
                 matched = (item.kind != "quote" and item.situation == prompt)
             else:
@@ -496,6 +508,8 @@ class LinkRepository:
         except ValueError:
             temperature = 0.75
         custom_prompt = await self.prefs.get("gemini_custom_prompt") or ""
+        gen_complexity = await self.prefs.get("gemini_gen_complexity") or "simple"
+        gen_topics_hint = await self.prefs.get("gemini_gen_topics_hint") or ""
 
         return {
             "api_key": str(api_key),
@@ -507,6 +521,8 @@ class LinkRepository:
             "sparring_persona": str(sparring_persona),
             "temperature": temperature,
             "custom_prompt": str(custom_prompt),
+            "gen_complexity": str(gen_complexity),
+            "gen_topics_hint": str(gen_topics_hint),
         }
 
     async def save_ai_settings(self, settings: dict):
@@ -520,3 +536,5 @@ class LinkRepository:
         await self.prefs.set("gemini_sparring_persona", str(settings.get("sparring_persona", "random")))
         await self.prefs.set("gemini_temperature", str(float(settings.get("temperature", 0.75))))
         await self.prefs.set("gemini_custom_prompt", str(settings.get("custom_prompt", "")).strip())
+        await self.prefs.set("gemini_gen_complexity", str(settings.get("gen_complexity", "simple")))
+        await self.prefs.set("gemini_gen_topics_hint", str(settings.get("gen_topics_hint", "")).strip())

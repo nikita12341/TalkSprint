@@ -37,6 +37,8 @@ async def main(page: ft.Page):
     trainer_view = TrainerView(page, engine, repo, ai_service, on_db_updated=refresh_active_views)
 
     async def on_notification_tap(e):
+        if settings_view.visible:
+            await settings_view._on_save_ai()
         page.navigation_bar.selected_index = 0
         trainer_view.visible = True
         db_view.visible = False
@@ -50,6 +52,8 @@ async def main(page: ft.Page):
 
     async def on_nav_change(e):
         idx = int(e.control.selected_index)
+        if settings_view.visible and idx != 3:
+            await settings_view._on_save_ai()
         if idx != 0 and trainer_view.running:
             trainer_view._reset_round_ui()
         trainer_view.visible = (idx == 0)

@@ -5,6 +5,7 @@ from core.ai_service import GeminiService
 from UI import theme
 from UI.guide_dialog import build_user_guide_dialog
 
+
 class SettingsView(ft.Column):
     def __init__(
         self,
@@ -104,17 +105,27 @@ class SettingsView(ft.Column):
             ],
         )
 
-        self.temperature_dropdown = ft.Dropdown(
-            label="Креативность ответов (Temperature)",
-            value="0.75",
+        self.gen_complexity_dropdown = ft.Dropdown(
+            label="Уровень простоты и фантазии ИИ",
+            value="simple",
             dense=True,
             expand=True,
             on_select=self._on_save_ai,
             options=[
-                ft.dropdown.Option(key="0.4", text="🎯 Строго и точно (0.4)"),
-                ft.dropdown.Option(key="0.75", text="⚖️ Живой баланс (0.75)"),
-                ft.dropdown.Option(key="1.0", text="🎨 Макс. импровизация (1.0)"),
+                ft.dropdown.Option(key="simple", text="🏠 Простой и бытовой (частые слова и понятные советы)"),
+                ft.dropdown.Option(key="balanced", text="⚖️ Сбалансированный (живой разговор и яркие идеи)"),
+                ft.dropdown.Option(key="creative", text="🎨 Максимальная фантазия (смелые образы и ходы)"),
             ],
+        )
+
+        self.gen_topics_input = ft.TextField(
+            label="Сферы и рамки для генерации (необязательно)",
+            hint_text="Например: Работа, быт, друзья, транспорт; без редких слов и терминов",
+            multiline=True,
+            min_lines=1,
+            max_lines=3,
+            text_size=13,
+            on_blur=self._on_save_ai,
         )
 
         self.custom_prompt_input = ft.TextField(
@@ -157,7 +168,7 @@ class SettingsView(ft.Column):
                     ft.Text("ИИ-тренер (Gemini Free)", size=16, weight=ft.FontWeight.BOLD, expand=True),
                 ]),
                 ft.Text(
-                    "Тонкая настройка разбора ответов, характера собеседника в 3-шаговом спарринге и генерации карточек.",
+                    "Тонкая настройка разбора ответов, характера собеседника в спарринге и генерации заданий.",
                     size=13,
                     color=ft.Colors.GREY_400,
                 ),
@@ -168,11 +179,12 @@ class SettingsView(ft.Column):
                 ft.Text("🎭 Поведение и стиль ИИ", size=14, weight=ft.FontWeight.BOLD, color=theme.ACCENT_BLUE),
                 ft.Row([self.coach_style_dropdown]),
                 ft.Row([self.sparring_persona_dropdown]),
-                ft.Row([self.temperature_dropdown]),
+                ft.Row([self.gen_complexity_dropdown]),
+                self.gen_topics_input,
                 ft.Text(
                     "• Манера тренера — определяет, насколько строго ИИ критикует твой ответ.\n"
-                    "• Характер в спарринге — позволяет либо тренировать случайных людей, либо оттачивать конкретный сложный тип.\n"
-                    "• Креативность — низкая даёт классические фразы, высокая — нестандартные и смелые ходы.",
+                    "• Характер в спарринге — позволяет тренировать случайных людей или конкретный сложный тип.\n"
+                    "• Уровень простоты и фантазии — регулирует понятность слов в заданиях и смелость советов.",
                     size=12,
                     color=ft.Colors.GREY_400,
                 ),
@@ -347,7 +359,16 @@ class SettingsView(ft.Column):
     async def _on_open_perm_settings(self, e):
         await self.notifier.open_exact_alarm_settings()
 
+    @staticmethod
+    def _complexity_to_temp(complexity: str) -> float:
+        if complexity == "simple":
+            return 0.65
+        if complexity == "creative":
+            return 0.95
+        return 0.8
+
     def _collect_ai_dict(self) -> dict:
+        complexity = self.gen_complexity_dropdown.value or "simple"
         return {
             "api_key": (self.api_key_input.value or "").strip(),
             "model": self.model_dropdown.value or "gemini-3-flash-preview",
@@ -356,11 +377,14 @@ class SettingsView(ft.Column):
             "use_tags": bool(self.use_tags_switch.value),
             "coach_style": self.coach_style_dropdown.value or "balanced",
             "sparring_persona": self.sparring_persona_dropdown.value or "random",
-            "temperature": float(self.temperature_dropdown.value or 0.75),
+            "temperature": self._complexity_to_temp(complexity),
+            "gen_complexity": complexity,
+            "gen_topics_hint": (self.gen_topics_input.value or "").strip(),
             "custom_prompt": (self.custom_prompt_input.value or "").strip(),
         }
 
     def _apply_ai_to_service(self, cfg: dict):
+        complexity = cfg.get("gen_complexity", "simple")
         self.ai.configure(
             api_key=cfg["api_key"],
             model=cfg["model"],
@@ -369,7 +393,9 @@ class SettingsView(ft.Column):
             use_tags=cfg["use_tags"],
             coach_style=cfg["coach_style"],
             sparring_persona=cfg["sparring_persona"],
-            temperature=cfg["temperature"],
+            temperature=self._complexity_to_temp(complexity),
+            gen_complexity=complexity,
+            gen_topics_hint=cfg.get("gen_topics_hint", ""),
             custom_prompt=cfg["custom_prompt"],
         )
 
@@ -405,7 +431,7 @@ class SettingsView(ft.Column):
                 self.suggestions_count_dropdown,
                 self.coach_style_dropdown,
                 self.sparring_persona_dropdown,
-                self.temperature_dropdown,
+                self.gen_complexity_dropdown,
             ):
                 ctrl.value = str(e.data)
 
@@ -470,6 +496,12 @@ class SettingsView(ft.Column):
             if ok:
                 self._page.pop_dialog()
                 self._set_backup_status(f"✅ Импорт завершён! {msg}", theme.ACCENT_GREEN)
+                if self.enabled_switch.value and self.with_phrase_switch.value:
+                    await self.notifier.enable_daily_reminder(
+                        self.repo.get_all(),
+                        hours_delay=int(self.frequency_dropdown.value or 24),
+                        with_phrase=True,
+                    )
                 if self.on_db_updated is not None:
                     await self.on_db_updated()
                 self._page.update()
@@ -509,7 +541,8 @@ class SettingsView(ft.Column):
         self.use_tags_switch.value = cfg["use_tags"]
         self.coach_style_dropdown.value = cfg["coach_style"]
         self.sparring_persona_dropdown.value = cfg["sparring_persona"]
-        self.temperature_dropdown.value = str(cfg["temperature"])
+        self.gen_complexity_dropdown.value = cfg.get("gen_complexity", "simple")
+        self.gen_topics_input.value = cfg.get("gen_topics_hint", "")
         self.custom_prompt_input.value = cfg["custom_prompt"]
         self._apply_ai_to_service(cfg)
 
@@ -532,6 +565,9 @@ class SettingsView(ft.Column):
             await self.notifier.disable_reminders()
 
     async def _on_settings_change(self, e):
+        if e is not None and getattr(e, "control", None) is self.frequency_dropdown and getattr(e, "data", None) is not None:
+            self.frequency_dropdown.value = str(e.data)
+
         enabled = bool(self.enabled_switch.value)
         with_phrase = bool(self.with_phrase_switch.value)
         hours = int(self.frequency_dropdown.value or 24)

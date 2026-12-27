@@ -5,6 +5,7 @@ from UI import theme
 from UI.status_help_dialog import build_status_help_dialog
 from UI.stats_cards import build_situation_stat_card
 
+
 class StatsView(ft.Column):
     PAGE_SIZE = 50
 
@@ -258,12 +259,9 @@ class StatsView(ft.Column):
             self._page.update()
             return
 
-        # Сортируем карточки по прохождениям и отсекаем строго по числу карточек
-        sorted_items = sorted(filtered, key=lambda x: x.practiced_count, reverse=self.sort_desc)
-        limited_items = sorted_items[: self.display_limit]
-
+        # Сначала группируем все отфильтрованные карточки целиком, чтобы группы не разрывались
         grouped: dict[str, list[SituationPhraseLink]] = {}
-        for item in limited_items:
+        for item in filtered:
             k = getattr(item, "kind", "link")
             if k == "quote":
                 group_title = "📜 Цитаты (без ситуации)"
@@ -279,10 +277,14 @@ class StatsView(ft.Column):
             reverse=self.sort_desc,
         )
 
+        shown_cards = 0
         for sit_title, items in sorted_groups:
+            if shown_cards >= self.display_limit:
+                break
             self.detailed_list.controls.append(build_situation_stat_card(sit_title, items, self.sort_desc))
+            shown_cards += len(items)
 
-        remaining = len(sorted_items) - len(limited_items)
+        remaining = len(filtered) - shown_cards
         if remaining > 0:
             self.detailed_list.controls.append(
                 ft.OutlinedButton(

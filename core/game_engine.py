@@ -87,6 +87,16 @@ class GameEngine:
         self.last_prompt = self.current_prompt
         return self.current_prompt
 
+    def _matches_current_card(self, item) -> bool:
+        k = getattr(item, "kind", "link")
+        if self.kind_filter != "all" and k != self.kind_filter:
+            return False
+        if self.selected_tag != "all" and self.selected_tag not in item.tags:
+            return False
+        if self.mode == "sit_to_phr":
+            return k != "quote" and item.situation == self.current_prompt
+        return item.phrase == self.current_prompt
+
     def get_current_kind(self) -> str:
         """Возвращает тип текущей карточки: 'qa', 'quote' или 'link'."""
         if not self.current_prompt:
@@ -94,11 +104,8 @@ class GameEngine:
 
         matched_kinds: set[str] = set()
         for item in self.repo.get_all():
-            k = getattr(item, "kind", "link")
-            if self.mode == "sit_to_phr" and k != "quote" and item.situation == self.current_prompt:
-                matched_kinds.add(k)
-            elif self.mode == "phr_to_sit" and item.phrase == self.current_prompt:
-                matched_kinds.add(k)
+            if self._matches_current_card(item):
+                matched_kinds.add(getattr(item, "kind", "link"))
 
         if "qa" in matched_kinds:
             return "qa"
@@ -112,12 +119,12 @@ class GameEngine:
             return [
                 f"⭐ {item.phrase}" if item.is_reference else item.phrase
                 for item in links
-                if getattr(item, "kind", "link") != "quote" and item.situation == self.current_prompt
+                if self._matches_current_card(item)
             ]
 
         variants: list[str] = []
         for item in links:
-            if item.phrase == self.current_prompt:
+            if self._matches_current_card(item):
                 if getattr(item, "kind", "link") == "quote" or not item.situation.strip():
                     variants.append("📜 Цитата без привязки к ситуации (предложи свой контекст)")
                 else:
@@ -131,13 +138,15 @@ class GameEngine:
         customs: list[str] = []
 
         for item in links:
+            if not self._matches_current_card(item):
+                continue
             k = getattr(item, "kind", "link")
-            if self.mode == "sit_to_phr" and k != "quote" and item.situation == self.current_prompt:
+            if self.mode == "sit_to_phr":
                 if item.is_reference:
                     references.append(item.phrase)
                 else:
                     customs.append(item.phrase)
-            elif self.mode == "phr_to_sit" and item.phrase == self.current_prompt:
+            else:
                 if k == "quote" or not item.situation.strip():
                     continue
                 if item.is_reference:
@@ -150,9 +159,7 @@ class GameEngine:
     def get_current_tags(self) -> list[str]:
         tags: set[str] = set()
         for item in self.repo.get_all():
-            k = getattr(item, "kind", "link")
-            if (self.mode == "sit_to_phr" and k != "quote" and item.situation == self.current_prompt) or \
-               (self.mode == "phr_to_sit" and item.phrase == self.current_prompt):
+            if self._matches_current_card(item):
                 tags.update(item.tags)
         return sorted(tags, key=lambda t: t.lower())
 
