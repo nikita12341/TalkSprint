@@ -349,6 +349,7 @@ class TrainerView(ft.Column):
         self._page.update()
 
         try:
+            await asyncio.sleep(0.05)
             await self.answer_input.focus()
         except Exception:
             pass

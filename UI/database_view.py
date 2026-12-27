@@ -99,7 +99,7 @@ class DatabaseView(ft.Column):
         )
 
         self.results_count_text = ft.Text("", size=12, color=ft.Colors.GREY_400)
-        self.db_list_view = ft.Column(spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
+        self.db_list_view = ft.Column(spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
 
         self.controls = [
             ft.Row([self.search_input, self.ai_gen_btn, self.toggle_form_btn], spacing=4),
@@ -278,9 +278,15 @@ class DatabaseView(ft.Column):
             tag_btn_label = f"🏷️ #{self.tag_filter} ▾" if is_custom_tag else f"🏷️ Теги ({len(tags)}) ▾"
             self.tag_filter_row.controls.append(
                 ft.Chip(
-                    label=ft.Text(tag_btn_label, size=11),
+                    label=ft.Text(
+                        tag_btn_label,
+                        size=11,
+                        weight=ft.FontWeight.BOLD if is_custom_tag else ft.FontWeight.NORMAL,
+                        color=theme.ACCENT_CYAN if is_custom_tag else None,
+                    ),
                     selected=is_custom_tag,
-                    on_select=lambda e: self._open_db_tag_picker(),
+                    show_checkmark=False,
+                    on_click=lambda e: self._open_db_tag_picker(),
                 )
             )
 
@@ -410,6 +416,115 @@ class DatabaseView(ft.Column):
         self._rebuild_tag_chips()
         self._page.update()
 
+    def _build_phrase_card(self, it: SituationPhraseLink) -> ft.Container:
+        async def on_del_click(e, obj=it):
+            await self._delete_link(obj)
+
+        async def on_star_click(e, obj=it):
+            await self._toggle_ref_click(obj)
+
+        badge = theme.get_status_badge(it.weight)
+
+        # Верхняя строка: статус + компактные бейджи + теги
+        meta_items: list[ft.Control] = [
+            ft.Text(badge, size=12),
+        ]
+
+        if it.is_reference:
+            meta_items.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=6, vertical=1),
+                    bgcolor=ft.Colors.AMBER_900,
+                    border_radius=5,
+                    content=ft.Text("⭐ Эталон", size=10, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_100),
+                )
+            )
+
+        if it.is_ai:
+            meta_items.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=6, vertical=1),
+                    bgcolor=ft.Colors.DEEP_PURPLE_900,
+                    border_radius=5,
+                    content=ft.Text("🤖 ИИ", size=10, weight=ft.FontWeight.BOLD, color=ft.Colors.PURPLE_100),
+                )
+            )
+
+        for t in it.tags:
+            meta_items.append(
+                ft.Text(f"#{t}", size=11, color=theme.ACCENT_CYAN)
+            )
+
+        meta_row = ft.Row(
+            wrap=True,
+            spacing=6,
+            run_spacing=2,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=meta_items,
+        )
+
+        # Компактные действия справа: быстрая звезда и меню ⋮ для всего остального
+        actions_row = ft.Row(
+            spacing=0,
+            tight=True,
+            controls=[
+                ft.IconButton(
+                    icon=ft.Icons.STAR if it.is_reference else ft.Icons.STAR_BORDER,
+                    icon_color=theme.ACCENT_AMBER if it.is_reference else ft.Colors.GREY_500,
+                    tooltip="Эталонный вариант",
+                    icon_size=18,
+                    on_click=on_star_click,
+                ),
+                ft.PopupMenuButton(
+                    icon=ft.Icons.MORE_VERT,
+                    icon_size=18,
+                    icon_color=ft.Colors.GREY_400,
+                    tooltip="Действия",
+                    items=[
+                        ft.PopupMenuItem(
+                            icon=ft.Icons.EDIT_OUTLINED,
+                            content="Редактировать",
+                            on_click=lambda e, obj=it: self._open_edit_link(obj),
+                        ),
+                        ft.PopupMenuItem(
+                            icon=ft.Icons.ADD_LINK,
+                            content="Добавить другую ситуацию",
+                            on_click=lambda e, p=it.phrase: self._quick_fill_phrase(p),
+                        ),
+                        ft.PopupMenuItem(
+                            icon=ft.Icons.DELETE_OUTLINE,
+                            content="Удалить",
+                            on_click=on_del_click,
+                        ),
+                    ],
+                ),
+            ],
+        )
+
+        return ft.Container(
+            padding=ft.Padding.only(left=10, right=4, top=8, bottom=10),
+            bgcolor=ft.Colors.SURFACE_CONTAINER,
+            border_radius=8,
+            border=ft.Border.all(
+                1,
+                ft.Colors.with_opacity(0.35, theme.ACCENT_AMBER) if it.is_reference else ft.Colors.TRANSPARENT,
+            ),
+            content=ft.Column(
+                spacing=4,
+                controls=[
+                    ft.Row(
+                        [meta_row, actions_row],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Container(
+                        padding=ft.Padding.only(right=8),
+                        content=ft.Text(it.phrase, size=14, color=ft.Colors.WHITE),
+                    ),
+                ],
+            ),
+        )
+
     def render(self, reset_limit: bool = False):
         if reset_limit:
             self.visible_groups_limit = self.PAGE_SIZE
@@ -464,102 +579,27 @@ class DatabaseView(ft.Column):
         visible_groups = group_items[: self.visible_groups_limit]
 
         for sit, items in visible_groups:
-            phrase_rows = []
-            all_group_is_ai = all(x.is_ai for x in items)
+            phrase_cards = [self._build_phrase_card(it) for it in items]
 
-            for it in items:
-                async def on_del_click(e, obj=it):
-                    await self._delete_link(obj)
-
-                async def on_star_click(e, obj=it):
-                    await self._toggle_ref_click(obj)
-
-                badge = theme.get_status_badge(it.weight)
-
-                chip_controls: list[ft.Control] = []
-                if it.is_reference:
-                    chip_controls.append(
-                        ft.Container(
-                            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                            bgcolor=ft.Colors.AMBER_900,
-                            border_radius=6,
-                            content=ft.Text("⭐ Эталон", size=11, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_100),
-                        )
-                    )
-                if it.is_ai:
-                    chip_controls.append(
-                        ft.Container(
-                            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                            bgcolor=ft.Colors.DEEP_PURPLE_900,
-                            border_radius=6,
-                            content=ft.Text("🤖 ИИ", size=11, weight=ft.FontWeight.BOLD, color=ft.Colors.PURPLE_100),
-                        )
-                    )
-                for t in it.tags:
-                    chip_controls.append(
-                        ft.Container(
-                            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                            bgcolor=ft.Colors.SURFACE_CONTAINER,
-                            border_radius=6,
-                            content=ft.Text(f"#{t}", size=11, color=theme.ACCENT_CYAN),
-                        )
-                    )
-
-                tag_badges = ft.Row(
-                    wrap=True,
-                    spacing=4,
-                    run_spacing=4,
-                    visible=bool(chip_controls),
-                    controls=chip_controls,
-                )
-
-                phrase_rows.append(
-                    ft.Row([
-                        ft.Column([
-                            ft.Text(f"{badge} {it.phrase}", size=14),
-                            tag_badges,
-                        ], spacing=4, expand=True),
-                        ft.IconButton(
-                            icon=ft.Icons.STAR if it.is_reference else ft.Icons.STAR_BORDER,
-                            icon_color=theme.ACCENT_AMBER if it.is_reference else ft.Colors.GREY_500,
-                            tooltip="Эталонный вариант (вкл/выкл)",
-                            icon_size=19,
-                            on_click=on_star_click,
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.EDIT,
-                            tooltip="Редактировать эту связь",
-                            icon_size=18,
-                            on_click=lambda e, obj=it: self._open_edit_link(obj),
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.ADD_LINK,
-                            tooltip="Добавить другую ситуацию к этой фразе",
-                            icon_size=18,
-                            on_click=lambda e, p=it.phrase: self._quick_fill_phrase(p),
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.DELETE_OUTLINE,
-                            icon_color=theme.ACCENT_RED,
-                            icon_size=18,
-                            on_click=on_del_click,
-                        ),
-                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, spacing=0)
-                )
-
-            sit_title = f"📍 🤖 {sit}" if all_group_is_ai else f"📍 {sit}"
             self.db_list_view.controls.append(
                 ft.Container(
                     padding=12,
                     bgcolor=theme.CARD_BG,
-                    border_radius=10,
+                    border_radius=12,
                     content=ft.Column([
                         ft.Row([
-                            ft.Text(sit_title, weight=ft.FontWeight.BOLD, size=15, color=theme.ACCENT_BLUE, expand=True),
+                            ft.Text(
+                                f"📍 {sit}",
+                                weight=ft.FontWeight.BOLD,
+                                size=15,
+                                color=theme.ACCENT_BLUE,
+                                expand=True,
+                            ),
                             ft.IconButton(
-                                icon=ft.Icons.EDIT,
+                                icon=ft.Icons.EDIT_OUTLINED,
                                 tooltip="Изменить текст ситуации для всех фраз",
                                 icon_size=18,
+                                icon_color=ft.Colors.GREY_400,
                                 on_click=lambda e, s=sit: self._open_rename_situation(s),
                             ),
                             ft.IconButton(
@@ -569,9 +609,9 @@ class DatabaseView(ft.Column):
                                 icon_size=20,
                                 on_click=lambda e, s=sit: self._quick_fill_situation(s),
                             ),
-                        ], spacing=0),
-                        ft.Column(phrase_rows, spacing=6),
-                    ], spacing=6),
+                        ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.Column(phrase_cards, spacing=8),
+                    ], spacing=8),
                 )
             )
 
