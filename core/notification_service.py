@@ -28,13 +28,17 @@ class NotificationService:
             except Exception:
                 pass
 
-    def _build_content(self, links: list[SituationPhraseLink], with_phrase: bool, is_test: bool = False) -> tuple[str, str]:
+    def _build_content(self, links: list[SituationPhraseLink], with_phrase: bool, is_test: bool = False) -> tuple[
+        str, str]:
         if with_phrase and links:
             pool = sorted(links, key=lambda x: x.weight, reverse=True)[:5] if not is_test else links
             chosen = random.choice(pool)
-            title = "🗣️ Мини-разминка TalkSprint"
-            body = f"Ситуация: «{chosen.situation}»\nФраза: «{chosen.phrase}»"
-            return title, body
+            k = getattr(chosen, "kind", "link")
+            if k == "quote" or not chosen.situation.strip():
+                return "📜 Цитата дня TalkSprint", f"«{chosen.phrase}»"
+            if k == "qa":
+                return "❓ Вопрос дня TalkSprint", f"Вопрос: «{chosen.situation}»\nОтвет: «{chosen.phrase}»"
+            return "🗣️ Мини-разминка TalkSprint", f"Ситуация: «{chosen.situation}»\nФраза: «{chosen.phrase}»"
 
         title = "⚡ TalkSprint: время тренировки!"
         body = "Зайди на 2 минуты, чтобы закрепить"

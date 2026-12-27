@@ -9,6 +9,7 @@ class SituationPhraseLink:
     tags: list[str] = field(default_factory=list)
     is_ai: bool = False
     is_reference: bool = False
+    kind: str = "link"
 
     def to_dict(self) -> dict:
         return {
@@ -19,6 +20,7 @@ class SituationPhraseLink:
             "tags": self.tags,
             "is_ai": self.is_ai,
             "is_reference": self.is_reference,
+            "kind": self.kind,
         }
 
     @classmethod
@@ -30,17 +32,28 @@ class SituationPhraseLink:
             old_tag = str(data.get("tag", "")).strip().lstrip("#").strip()
             tags = [old_tag] if old_tag else []
 
+        sit = str(data.get("situation", "")).strip()
+        phr = str(data.get("phrase", "")).strip()
+        raw_kind = str(data.get("kind", "")).strip()
+        if raw_kind not in ("link", "qa", "quote"):
+            raw_kind = "quote" if not sit else "link"
+
         return cls(
-            situation=data.get("situation", ""),
-            phrase=data.get("phrase", ""),
+            situation=sit,
+            phrase=phr,
             weight=data.get("weight", 5),
             practiced_count=data.get("practiced_count", 0),
             tags=tags,
             is_ai=bool(data.get("is_ai", False)),
             is_reference=bool(data.get("is_reference", False)),
+            kind=raw_kind,
         )
 
     def __eq__(self, other):
         if not isinstance(other, SituationPhraseLink):
             return False
-        return self.situation == other.situation and self.phrase == other.phrase
+        return (
+            self.kind == other.kind
+            and self.situation == other.situation
+            and self.phrase == other.phrase
+        )

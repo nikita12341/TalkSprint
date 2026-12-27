@@ -29,6 +29,7 @@ class TrainerView(ft.Column):
         self.timer_task: asyncio.Task | None = None
         self.is_rating_locked = False
         self.last_user_answer = ""
+        self.current_card_kind = "link"
 
         # Состояние текущего спарринга
         self.sparring_situation = ""
@@ -62,6 +63,20 @@ class TrainerView(ft.Column):
                 ft.Segment(value="custom", label=self.custom_timer_label),
                 ft.Segment(value="0", label=ft.Text("∞", size=13)),
             ],
+        )
+
+        self.kind_dropdown = ft.Dropdown(
+            label="Тип",
+            value="all",
+            dense=True,
+            expand=True,
+            options=[
+                ft.dropdown.Option(key="all", text="🗂️ Все типы"),
+                ft.dropdown.Option(key="link", text="📍 Связки"),
+                ft.dropdown.Option(key="qa", text="❓ Вопрос–Ответ"),
+                ft.dropdown.Option(key="quote", text="📜 Цитаты"),
+            ],
+            on_select=self._on_kind_filter_change,
         )
 
         self.status_dropdown = ft.Dropdown(
@@ -116,7 +131,8 @@ class TrainerView(ft.Column):
         self.controls = [
             ft.Row([self.mode_tabs]),
             ft.Row([self.timer_tabs]),
-            ft.Row([self.status_dropdown, self.tag_picker_btn], spacing=8),
+            ft.Row([self.kind_dropdown, self.status_dropdown], spacing=8),
+            ft.Row([self.tag_picker_btn]),
             ft.Row([self.score_text, self.daily_badge_text, self.timer_text], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             ft.Container(
                 content=ft.Column([
@@ -220,7 +236,6 @@ class TrainerView(ft.Column):
             self._page.update()
             return
 
-        # Открываем диалог для ввода произвольного количества секунд
         initial_sec = self.engine.round_duration if self.engine.round_duration not in (0, 10, 15) else 30
         sec_field = ft.TextField(
             label="Время на ответ (в секундах)",
@@ -272,15 +287,18 @@ class TrainerView(ft.Column):
         )
         self._page.show_dialog(dlg)
 
-    async def _on_pool_filter_change(self, e):
-        val = self.status_dropdown.value or "all"
-        self.engine.set_status_filter(val)
+    async def _on_kind_filter_change(self, e):
+        val = self.kind_dropdown.value or "all"
+        self.engine.set_kind_filter(val)
+        if val == "quote" and self.engine.mode == "sit_to_phr":
+            self.engine.set_mode("phr_to_sit")
+            self.mode_tabs.selected = {"1"}
         self._reset_round_ui()
         self._page.update()
 
-    async def _on_tag_change(self, e):
-        val = self.tag_dropdown.value or "all"
-        self.engine.set_tag(val)
+    async def _on_pool_filter_change(self, e):
+        val = self.status_dropdown.value or "all"
+        self.engine.set_status_filter(val)
         self._reset_round_ui()
         self._page.update()
 
@@ -313,26 +331,39 @@ class TrainerView(ft.Column):
         prompt = self.engine.next_round()
         if not prompt:
             empty_messages = {
-                "hard": ("🔥 Сложных карточек нет!", "В этой теме нет фраз со статусом «Фокус». Выбери другой статус."),
-                "mid": ("🟡 Карточек «В процессе» нет!", "Все фразы либо освоены, либо в фокусе. Выбери другой статус."),
+                "hard": ("🔥 Сложных карточек нет!", "В этой теме нет карточек со статусом «Фокус». Выбери другой статус."),
+                "mid": ("🟡 Карточек «В процессе» нет!", "Все карточки либо освоены, либо в фокусе. Выбери другой статус."),
                 "easy": ("✅ Освоенных карточек пока нет!", "Оценивай уверенные ответы кнопкой «Легко», чтобы они попали сюда."),
-                "new": ("🆕 Новых карточек нет!", "Ты уже проходил все фразы из этого списка. Выбери «Все»."),
+                "new": ("🆕 Новых карточек нет!", "Ты уже проходил все карточки из этого списка. Выбери «Все»."),
             }
             title, desc = empty_messages.get(
                 self.engine.status_filter,
-                ("Нет карточек для тренировки!", "Добавь связи во вкладке «База» или выбери «Все темы»."),
+                ("Нет карточек для тренировки!", "Добавь карточки во вкладке «База» или смени фильтр сверху."),
             )
             self.prompt_label.value = title
             self.prompt_value.value = desc
             self._page.update()
             return
 
-        if self.engine.mode == "sit_to_phr":
-            self.prompt_label.value = "📍 Обстоятельства (отреагируй):"
-            self.answer_input.label = "Надиктуй фразу через 🎤..."
+        self.current_card_kind = self.engine.get_current_kind()
+
+        if self.current_card_kind == "qa":
+            if self.engine.mode == "sit_to_phr":
+                self.prompt_label.value = "❓ Вопрос (сформулируй ответ):"
+                self.answer_input.label = "Надиктуй ответ через 🎤..."
+            else:
+                self.prompt_label.value = "💡 Ответ (на какой вопрос он отвечает?):"
+                self.answer_input.label = "Надиктуй вопрос через 🎤..."
+        elif self.current_card_kind == "quote":
+            self.prompt_label.value = "📜 Цитата (в какой ситуации применить?):"
+            self.answer_input.label = "Надиктуй жизненную ситуацию через 🎤..."
         else:
-            self.prompt_label.value = "💬 Исходная фраза (в каких обстоятельствах?):"
-            self.answer_input.label = "Надиктуй ситуацию через 🎤..."
+            if self.engine.mode == "sit_to_phr":
+                self.prompt_label.value = "📍 Обстоятельства (отреагируй):"
+                self.answer_input.label = "Надиктуй фразу через 🎤..."
+            else:
+                self.prompt_label.value = "💬 Исходная фраза (в каких обстоятельствах?):"
+                self.answer_input.label = "Надиктуй ситуацию через 🎤..."
 
         self.prompt_value.value = f"«{prompt}»"
         self.time_left = self.engine.round_duration
@@ -411,6 +442,7 @@ class TrainerView(ft.Column):
                 reference_variants=refs,
                 custom_variants=customs,
                 tags=active_tags,
+                card_kind=self.current_card_kind,
             )
             self.review_box.set_ai_evaluation(res["feedback"], res["suggestions"])
         except Exception as ex:
@@ -461,6 +493,7 @@ class TrainerView(ft.Column):
             )
             self._page.update()
             try:
+                await asyncio.sleep(0.05)
                 await self.review_box.sparring_input.focus()
             except Exception:
                 pass
@@ -527,11 +560,11 @@ class TrainerView(ft.Column):
                 )
                 self._page.update()
                 try:
+                    await asyncio.sleep(0.05)
                     await self.review_box.sparring_input.focus()
                 except Exception:
                     pass
         except Exception as ex:
-            # Откатываем неотправленную реплику и возвращаем текст в поле ввода
             if self.sparring_history and self.sparring_history[-1] == ("user", user_text):
                 self.sparring_history.pop()
             self.review_box.sparring_input.value = user_text
@@ -601,7 +634,7 @@ class TrainerView(ft.Column):
 
     async def _save_sparring_card_to_db(self, new_sit: str, best_phr: str) -> bool:
         active_tag = "" if self.engine.selected_tag == "all" else self.engine.selected_tag
-        added = await self.repo.add_link(new_sit, best_phr, tags=active_tag, is_ai=True)
+        added = await self.repo.add_link(new_sit, best_phr, tags=active_tag, is_ai=True, kind="link")
         if added:
             await self.on_db_updated()
         return added
@@ -612,10 +645,12 @@ class TrainerView(ft.Column):
         if not suggestion_text or not prompt:
             return False
 
+        save_kind = "qa" if self.current_card_kind == "qa" else "link"
+
         if self.engine.mode == "sit_to_phr":
-            added = await self.repo.add_link(prompt, suggestion_text, tags=active_tag, is_ai=True)
+            added = await self.repo.add_link(prompt, suggestion_text, tags=active_tag, is_ai=True, kind=save_kind)
         else:
-            added = await self.repo.add_link(suggestion_text, prompt, tags=active_tag, is_ai=True)
+            added = await self.repo.add_link(suggestion_text, prompt, tags=active_tag, is_ai=True, kind=save_kind)
 
         if added:
             await self.on_db_updated()
@@ -631,16 +666,18 @@ class TrainerView(ft.Column):
             self._page.update()
             return
 
+        save_kind = "qa" if self.current_card_kind == "qa" else "link"
+
         if self.engine.mode == "sit_to_phr":
-            added = await self.repo.add_link(prompt, ans, tags=active_tag)
+            added = await self.repo.add_link(prompt, ans, tags=active_tag, kind=save_kind)
         else:
-            added = await self.repo.add_link(ans, prompt, tags=active_tag)
+            added = await self.repo.add_link(ans, prompt, tags=active_tag, kind=save_kind)
 
         if added:
             await self.on_db_updated()
             self.review_box.set_saved_state()
         else:
-            self.review_box.set_warning("ℹ️ Такая связь уже есть в твоей базе!")
+            self.review_box.set_warning("ℹ️ Такая карточка уже есть в твоей базе!")
             self.review_box.save_btn.disabled = True
 
         self._page.update()

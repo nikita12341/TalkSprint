@@ -19,9 +19,12 @@ class DatabaseView(ft.Column):
         self.on_db_updated = on_db_updated
 
         self.search_query = ""
-        self.status_filter = "all"
-        self.tag_filter = "all"
+        self.kind_filter = "all"     # "all", "link", "qa", "quote"
+        self.status_filter = "all"   # "all", "hard", "mid", "easy"
+        self.special_filter = "all"  # "all", "new", "ref", "ai"
+        self.tag_filter = "all"      # "all" или конкретный тег
         self.visible_groups_limit = self.PAGE_SIZE
+        self.add_kind = "link"
 
         self.search_input = ft.TextField(
             hint_text="Поиск...",
@@ -50,6 +53,21 @@ class DatabaseView(ft.Column):
             on_click=self._toggle_add_form,
         )
 
+        # 1. Фильтр по типу карточки (теперь включает 📍 Связки и комбинируется с тегами)
+        self.kind_filter_tabs = ft.SegmentedButton(
+            selected={"all"},
+            allow_multiple_selection=False,
+            on_change=self._on_kind_filter_change,
+            expand=True,
+            segments=[
+                ft.Segment(value="all", label=ft.Text("Все", size=11)),
+                ft.Segment(value="link", label=ft.Text("📍 Связки", size=11)),
+                ft.Segment(value="qa", label=ft.Text("❓ Вопросы", size=11)),
+                ft.Segment(value="quote", label=ft.Text("📜 Цитаты", size=11)),
+            ],
+        )
+
+        # 2. Фильтр по статусу освоения
         self.filter_tabs = ft.SegmentedButton(
             selected={"all"},
             allow_multiple_selection=False,
@@ -63,20 +81,50 @@ class DatabaseView(ft.Column):
             ],
         )
 
+        # 3. Комбинируемая строка: быстрые метки (Новые/Эталоны/ИИ) + выбор #Тега
         self.tag_filter_row = ft.Row(spacing=6, scroll=ft.ScrollMode.AUTO, visible=False)
 
-        self.sit_input = ft.TextField(label="Обстоятельства (ситуация)", multiline=True, min_lines=1, max_lines=3)
-        self.phr_input = ft.TextField(label="Фраза / ответ", multiline=True, min_lines=1, max_lines=3)
+        # Форма добавления карточки
+        self.kind_tabs = ft.SegmentedButton(
+            selected={"link"},
+            allow_multiple_selection=False,
+            on_change=self._on_add_kind_change,
+            expand=True,
+            segments=[
+                ft.Segment(value="link", label=ft.Text("📍 Связка", size=11)),
+                ft.Segment(value="qa", label=ft.Text("❓ Вопрос–Ответ", size=11)),
+                ft.Segment(value="quote", label=ft.Text("📜 Цитата", size=11)),
+            ],
+        )
+
+        self.sit_input = ft.TextField(
+            label="Обстоятельства (ситуация)",
+            multiline=True,
+            min_lines=1,
+            max_lines=3,
+        )
+        self.phr_input = ft.TextField(
+            label="Фраза / ответ",
+            multiline=True,
+            min_lines=1,
+            max_lines=3,
+        )
         self.tag_input = ft.TextField(
             label="Теги через запятую (необязательно)",
-            hint_text="Например: переговоры, смолток, юмор",
+            hint_text="Начни вводить для подсказки похожих тегов...",
             prefix_icon=ft.Icons.TAG,
             dense=True,
+            on_change=self._on_tag_input_change,
         )
         self.ref_checkbox = ft.Checkbox(
             label="⭐ Эталонный вариант (образец подачи)",
             value=False,
             active_color=theme.ACCENT_AMBER,
+        )
+        self.save_card_btn = ft.FilledButton(
+            content="Сохранить связь",
+            on_click=self._add_link,
+            expand=True,
         )
         self.quick_tags_row = ft.Row(spacing=6, scroll=ft.ScrollMode.AUTO)
 
@@ -86,13 +134,14 @@ class DatabaseView(ft.Column):
             bgcolor=theme.CARD_BG,
             border_radius=12,
             content=ft.Column([
+                ft.Row([self.kind_tabs]),
                 self.sit_input,
                 self.phr_input,
                 self.tag_input,
                 self.quick_tags_row,
                 self.ref_checkbox,
                 ft.Row([
-                    ft.FilledButton(content="Сохранить связь", on_click=self._add_link, expand=True),
+                    self.save_card_btn,
                     ft.OutlinedButton(content="Скрыть", on_click=self._toggle_add_form),
                 ]),
             ], spacing=8),
@@ -103,12 +152,37 @@ class DatabaseView(ft.Column):
 
         self.controls = [
             ft.Row([self.search_input, self.ai_gen_btn, self.toggle_form_btn], spacing=4),
+            ft.Row([self.kind_filter_tabs]),
             ft.Row([self.filter_tabs]),
             self.tag_filter_row,
             self.add_form_container,
             self.results_count_text,
             self.db_list_view,
         ]
+
+    def _apply_add_kind_ui(self, kind_val: str):
+        self.add_kind = kind_val
+        self.kind_tabs.selected = {kind_val}
+        if kind_val == "qa":
+            self.sit_input.visible = True
+            self.sit_input.label = "Вопрос"
+            self.phr_input.label = "Ответ на вопрос"
+            self.save_card_btn.content = "Сохранить вопрос–ответ"
+        elif kind_val == "quote":
+            self.sit_input.visible = False
+            self.sit_input.value = ""
+            self.phr_input.label = "Цитата или мысль (без ситуации)"
+            self.save_card_btn.content = "Сохранить цитату"
+        else:
+            self.sit_input.visible = True
+            self.sit_input.label = "Обстоятельства (ситуация)"
+            self.phr_input.label = "Фраза / ответ"
+            self.save_card_btn.content = "Сохранить связь"
+
+    def _on_add_kind_change(self, e):
+        val = list(e.control.selected)[0]
+        self._apply_add_kind_ui(val)
+        self._page.update()
 
     def _show_snack(self, message: str, action_label: str | None = None, on_action=None):
         snack = ft.SnackBar(
@@ -133,8 +207,11 @@ class DatabaseView(ft.Column):
     def _reset_filters_to_show_new(self):
         self.search_input.value = ""
         self.search_query = ""
+        self.kind_filter = "all"
+        self.kind_filter_tabs.selected = {"all"}
         self.status_filter = "all"
         self.filter_tabs.selected = {"all"}
+        self.special_filter = "all"
         self.tag_filter = "all"
         self.visible_groups_limit = self.PAGE_SIZE
 
@@ -143,9 +220,20 @@ class DatabaseView(ft.Column):
             self._show_snack("⚠️ Сначала укажи бесплатный ключ Gemini API во вкладке «Настройки»!")
             return
 
+        gen_kind_tabs = ft.SegmentedButton(
+            selected={"link"},
+            allow_multiple_selection=False,
+            expand=True,
+            segments=[
+                ft.Segment(value="link", label=ft.Text("📍 Связки", size=11)),
+                ft.Segment(value="qa", label=ft.Text("❓ Вопросы", size=11)),
+                ft.Segment(value="quote", label=ft.Text("📜 Цитаты", size=11)),
+            ],
+        )
+
         topic_field = ft.TextField(
-            label="Тема или жизненная ситуация",
-            hint_text="Например: Мягкий отказ на работе, светская беседа",
+            label="Тема, книга или автор",
+            hint_text="Например: Мягкий отказ на работе, собеседование, Сенека",
             multiline=True,
             min_lines=1,
             max_lines=3,
@@ -156,8 +244,9 @@ class DatabaseView(ft.Column):
 
         async def handle_generate(ev):
             topic = (topic_field.value or "").strip()
+            selected_kind = list(gen_kind_tabs.selected)[0]
             if len(topic) < 2:
-                status_label.value = "⚠️ Введи тему или ситуацию!"
+                status_label.value = "⚠️ Введи тему, вопрос или автора!"
                 status_label.color = theme.ACCENT_RED
                 status_label.visible = True
                 self._page.update()
@@ -165,20 +254,23 @@ class DatabaseView(ft.Column):
 
             gen_btn.disabled = True
             cancel_btn.disabled = True
-            status_label.value = "⏳ Gemini придумывает 5 живых фраз..."
+            status_label.value = "⏳ Gemini генерирует 5 карточек..."
             status_label.color = theme.ACCENT_AMBER
             status_label.visible = True
             self._page.update()
 
             try:
-                cards = await self.ai.generate_cards(topic, count=5)
+                cards = await self.ai.generate_cards(topic, count=5, card_kind=selected_kind)
                 added = 0
                 for c in reversed(cards):
                     s = str(c.get("situation", "")).strip()
                     p = str(c.get("phrase", "")).strip()
                     t = c.get("tags", [])
-                    if s and p:
-                        if await self.repo.add_link(s, p, tags=t, is_ai=True, is_reference=False):
+                    if selected_kind == "quote":
+                        if p and await self.repo.add_link("", p, tags=t, is_ai=True, is_reference=False, kind="quote"):
+                            added += 1
+                    else:
+                        if s and p and await self.repo.add_link(s, p, tags=t, is_ai=True, is_reference=False, kind=selected_kind):
                             added += 1
 
                 self._page.pop_dialog()
@@ -202,13 +294,14 @@ class DatabaseView(ft.Column):
         cancel_btn.on_click = handle_cancel
 
         dlg = ft.AlertDialog(
-            title=ft.Text("✨ Генератор фраз Gemini", size=18, weight=ft.FontWeight.BOLD),
+            title=ft.Text("✨ Генератор карточек Gemini", size=18, weight=ft.FontWeight.BOLD),
             content=ft.Column([
                 ft.Text(
-                    "Напиши тему — ИИ создаст 5 пар «ситуация — фраза» и добавит их в начало списка.",
+                    "Выбери формат и напиши тему — ИИ создаст 5 карточек и добавит их наверх списка.",
                     size=12,
                     color=ft.Colors.GREY_400,
                 ),
+                ft.Row([gen_kind_tabs]),
                 topic_field,
                 status_label,
             ], tight=True, spacing=8),
@@ -225,7 +318,7 @@ class DatabaseView(ft.Column):
         dlg = build_tag_picker_dialog(
             self._page,
             tags=self.repo.get_all_tags(),
-            selected_tag=self.tag_filter if self.tag_filter not in ("__new__", "__ai__", "__ref__") else "all",
+            selected_tag=self.tag_filter,
             on_select_callback=on_picked,
             include_all_option=True,
         )
@@ -238,84 +331,132 @@ class DatabaseView(ft.Column):
         has_ref_cards = any(item.is_reference for item in all_items)
         has_new_cards = any(item.practiced_count == 0 for item in all_items)
 
-        special = ("all", "__new__", "__ai__", "__ref__")
-        if self.tag_filter not in special and self.tag_filter not in tags:
+        if self.tag_filter != "all" and self.tag_filter not in tags:
             self.tag_filter = "all"
-        if self.tag_filter == "__ai__" and not has_ai_cards:
-            self.tag_filter = "all"
-        if self.tag_filter == "__ref__" and not has_ref_cards:
-            self.tag_filter = "all"
-        if self.tag_filter == "__new__" and not has_new_cards:
-            self.tag_filter = "all"
+        if self.special_filter == "ai" and not has_ai_cards:
+            self.special_filter = "all"
+        if self.special_filter == "ref" and not has_ref_cards:
+            self.special_filter = "all"
+        if self.special_filter == "new" and not has_new_cards:
+            self.special_filter = "all"
 
         self.tag_filter_row.controls.clear()
-        self.quick_tags_row.controls.clear()
 
-        if not tags and not has_ai_cards and not has_ref_cards and not has_new_cards:
+        if not (tags or has_ai_cards or has_ref_cards or has_new_cards):
             self.tag_filter_row.visible = False
+        else:
+            self.tag_filter_row.visible = True
+
+            # Кнопка выбора/сброса #тега (работает поверх любого типа карточки: Цитаты, Вопросы, Связки)
+            if tags:
+                has_tag = (self.tag_filter != "all")
+                tag_btn_label = f"🏷️ #{self.tag_filter} ▾" if has_tag else f"🏷️ Теги ({len(tags)}) ▾"
+                self.tag_filter_row.controls.append(
+                    ft.Chip(
+                        label=ft.Text(
+                            tag_btn_label,
+                            size=11,
+                            weight=ft.FontWeight.BOLD if has_tag else ft.FontWeight.NORMAL,
+                            color=theme.ACCENT_CYAN if has_tag else None,
+                        ),
+                        selected=has_tag,
+                        show_checkmark=False,
+                        on_click=lambda e: self._open_db_tag_picker(),
+                    )
+                )
+                if has_tag:
+                    self.tag_filter_row.controls.append(
+                        ft.Chip(
+                            label=ft.Text("✕ Сбросить тег", size=11),
+                            selected=False,
+                            show_checkmark=False,
+                            on_click=lambda e: self._select_tag_filter("all"),
+                        )
+                    )
+
+            def make_special_chip(label: str, value: str):
+                is_selected = (self.special_filter == value)
+                return ft.Chip(
+                    label=ft.Text(label, size=11),
+                    selected=is_selected,
+                    on_select=lambda e, v=value: self._select_special_filter(v),
+                )
+
+            if has_new_cards or has_ref_cards or has_ai_cards:
+                self.tag_filter_row.controls.append(make_special_chip("Все метки", "all"))
+            if has_new_cards:
+                self.tag_filter_row.controls.append(make_special_chip("🆕 Новые", "new"))
+            if has_ref_cards:
+                self.tag_filter_row.controls.append(make_special_chip("⭐ Эталоны", "ref"))
+            if has_ai_cards:
+                self.tag_filter_row.controls.append(make_special_chip("🤖 От ИИ", "ai"))
+
+        self._rebuild_tag_suggestions()
+
+    def _rebuild_tag_suggestions(self):
+        """Живая подсказка похожих тегов по последнему вводимому слову после запятой."""
+        self.quick_tags_row.controls.clear()
+        all_tags = self.repo.get_all_tags()
+        if not all_tags:
+            self.quick_tags_row.visible = False
             return
 
-        self.tag_filter_row.visible = True
+        raw_val = self.tag_input.value or ""
+        parts = raw_val.split(",")
+        typing_fragment = parts[-1].strip().lstrip("#").lower()
+        already_selected = {t.lower() for t in self.repo.parse_tags(raw_val)}
 
-        def make_filter_chip(label: str, value: str):
-            is_selected = (self.tag_filter == value)
-            return ft.Chip(
-                label=ft.Text(label, size=11),
-                selected=is_selected,
-                on_select=lambda e, v=value: self._select_tag_filter(v),
-            )
+        if typing_fragment:
+            matched = [
+                t for t in all_tags
+                if typing_fragment in t.lower() and t.lower() not in already_selected
+            ]
+            # Сначала те, что начинаются с введённых букв, затем содержащие их в середине
+            matched.sort(key=lambda t: (0 if t.lower().startswith(typing_fragment) else 1, t.lower()))
+        else:
+            matched = [t for t in all_tags if t.lower() not in already_selected]
 
-        self.tag_filter_row.controls.append(make_filter_chip("Все", "all"))
-        if has_new_cards:
-            self.tag_filter_row.controls.append(make_filter_chip("🆕 Новые", "__new__"))
-        if has_ref_cards:
-            self.tag_filter_row.controls.append(make_filter_chip("⭐ Эталоны", "__ref__"))
-        if has_ai_cards:
-            self.tag_filter_row.controls.append(make_filter_chip("🤖 От ИИ", "__ai__"))
+        if not matched:
+            self.quick_tags_row.visible = False
+            return
 
-        if tags:
-            is_custom_tag = self.tag_filter not in special
-            tag_btn_label = f"🏷️ #{self.tag_filter} ▾" if is_custom_tag else f"🏷️ Теги ({len(tags)}) ▾"
-            self.tag_filter_row.controls.append(
-                ft.Chip(
-                    label=ft.Text(
-                        tag_btn_label,
-                        size=11,
-                        weight=ft.FontWeight.BOLD if is_custom_tag else ft.FontWeight.NORMAL,
-                        color=theme.ACCENT_CYAN if is_custom_tag else None,
-                    ),
-                    selected=is_custom_tag,
-                    show_checkmark=False,
-                    on_click=lambda e: self._open_db_tag_picker(),
-                )
-            )
-
-        for t in tags[:25]:
+        self.quick_tags_row.visible = True
+        for t in matched[:20]:
             self.quick_tags_row.controls.append(
                 ft.TextButton(
                     content=f"+ #{t}",
-                    on_click=lambda e, val=t: self._toggle_tag_in_input(val),
+                    on_click=lambda e, val=t: self._apply_suggested_tag(val),
                 )
             )
 
-    def _toggle_tag_in_input(self, tag_val: str):
-        current = self.repo.parse_tags(self.tag_input.value or "")
-        lower_map = {t.lower(): t for t in current}
-        if tag_val.lower() in lower_map:
-            current = [t for t in current if t.lower() != tag_val.lower()]
-        else:
-            current.append(tag_val)
-        self.tag_input.value = ", ".join(current)
+    def _on_tag_input_change(self, e):
+        self._rebuild_tag_suggestions()
+        self._page.update()
+
+    def _apply_suggested_tag(self, tag_val: str):
+        """Заменяет недописанный фрагмент после последней запятой выбранным тегом."""
+        raw_val = self.tag_input.value or ""
+        parts = raw_val.split(",")
+        committed = self.repo.parse_tags(",".join(parts[:-1])) if len(parts) > 1 else []
+        if tag_val.lower() not in {t.lower() for t in committed}:
+            committed.append(tag_val)
+        self.tag_input.value = ", ".join(committed) + ", "
+        self._rebuild_tag_suggestions()
         self._page.update()
 
     def _select_tag_filter(self, tag_val: str):
         self.tag_filter = tag_val
         self.render(reset_limit=True)
 
+    def _select_special_filter(self, spec_val: str):
+        self.special_filter = spec_val
+        self.render(reset_limit=True)
+
     def _toggle_add_form(self, e=None):
         self.add_form_container.visible = not self.add_form_container.visible
         if self.add_form_container.visible:
-            self._rebuild_tag_chips()
+            self._apply_add_kind_ui(self.add_kind)
+            self._rebuild_tag_suggestions()
         self._page.update()
 
     def _on_search_change(self, e):
@@ -325,6 +466,10 @@ class DatabaseView(ft.Column):
     def _clear_search(self, e):
         self.search_input.value = ""
         self.search_query = ""
+        self.render(reset_limit=True)
+
+    def _on_kind_filter_change(self, e):
+        self.kind_filter = list(e.control.selected)[0]
         self.render(reset_limit=True)
 
     def _on_filter_change(self, e):
@@ -340,19 +485,28 @@ class DatabaseView(ft.Column):
         p = self.phr_input.value.strip()
         t = self.tag_input.value.strip()
         is_ref = bool(self.ref_checkbox.value)
-        if s and p:
-            added = await self.repo.add_link(s, p, tags=t, is_ai=False, is_reference=is_ref)
-            if not added:
-                self._show_snack("ℹ️ Такая связка уже есть в базе!")
-                return
-            self.sit_input.value = ""
-            self.phr_input.value = ""
-            self.tag_input.value = ""
-            self.ref_checkbox.value = False
-            self.add_form_container.visible = False
-            self._reset_filters_to_show_new()
-            self.render(reset_limit=True)
-            self._show_snack("✅ Связь добавлена в начало списка")
+        k = self.add_kind
+
+        if k == "quote" and not p:
+            self._show_snack("⚠️ Введи текст цитаты!")
+            return
+        if k != "quote" and (not s or not p):
+            self._show_snack("⚠️ Заполни оба поля!")
+            return
+
+        added = await self.repo.add_link(s, p, tags=t, is_ai=False, is_reference=is_ref, kind=k)
+        if not added:
+            self._show_snack("ℹ️ Такая карточка уже есть в базе!")
+            return
+
+        self.sit_input.value = ""
+        self.phr_input.value = ""
+        self.tag_input.value = ""
+        self.ref_checkbox.value = False
+        self.add_form_container.visible = False
+        self._reset_filters_to_show_new()
+        self.render(reset_limit=True)
+        self._show_snack("✅ Карточка добавлена в начало списка")
 
     async def _toggle_ref_click(self, item: SituationPhraseLink):
         await self.repo.toggle_reference(item)
@@ -372,7 +526,7 @@ class DatabaseView(ft.Column):
                 self.render(reset_limit=False)
 
         self._show_snack(
-            message="🗑️ Связь удалена",
+            message="🗑️ Карточка удалена",
             action_label="Отменить",
             on_action=undo_delete,
         )
@@ -384,36 +538,58 @@ class DatabaseView(ft.Column):
         new_phr: str,
         new_tag: str = "",
         is_ref: bool = False,
+        new_kind: str | None = None,
     ) -> bool:
-        updated = await self.repo.update_link(link, new_sit, new_phr, new_tag, is_reference=is_ref)
+        updated = await self.repo.update_link(
+            link,
+            new_sit,
+            new_phr,
+            new_tag,
+            is_reference=is_ref,
+            new_kind=new_kind,
+        )
         if updated:
             self.render(reset_limit=False)
         return updated
 
-    async def _save_renamed_situation(self, old_sit: str, new_sit: str):
-        await self.repo.rename_situation(old_sit, new_sit)
+    async def _save_renamed_situation(self, old_sit: str, new_sit: str, kind: str = "link"):
+        await self.repo.rename_situation(old_sit, new_sit, kind=kind)
         self.render(reset_limit=False)
 
     def _open_edit_link(self, link: SituationPhraseLink):
-        dlg = build_edit_link_dialog(self._page, link, self._save_edited_link)
+        dlg = build_edit_link_dialog(self._page, link, self._save_edited_link, all_tags=self.repo.get_all_tags())
         self._page.show_dialog(dlg)
 
-    def _open_rename_situation(self, situation: str):
-        dlg = build_rename_situation_dialog(self._page, situation, self._save_renamed_situation)
+    def _open_rename_situation(self, situation: str, kind: str = "link"):
+        dlg = build_rename_situation_dialog(
+            self._page,
+            situation,
+            lambda old_s, new_s: self._save_renamed_situation(old_s, new_s, kind=kind),
+        )
         self._page.show_dialog(dlg)
 
-    def _quick_fill_situation(self, sit_text: str):
+    def _quick_fill_situation(self, sit_text: str, kind: str = "link"):
+        self._apply_add_kind_ui("qa" if kind == "qa" else "link")
         self.sit_input.value = sit_text
         self.phr_input.value = ""
         self.add_form_container.visible = True
-        self._rebuild_tag_chips()
+        self._rebuild_tag_suggestions()
         self._page.update()
 
     def _quick_fill_phrase(self, phr_text: str):
+        self._apply_add_kind_ui("link")
         self.phr_input.value = phr_text
         self.sit_input.value = ""
         self.add_form_container.visible = True
-        self._rebuild_tag_chips()
+        self._rebuild_tag_suggestions()
+        self._page.update()
+
+    def _quick_fill_quote(self):
+        self._apply_add_kind_ui("quote")
+        self.sit_input.value = ""
+        self.phr_input.value = ""
+        self.add_form_container.visible = True
+        self._rebuild_tag_suggestions()
         self._page.update()
 
     def _build_phrase_card(self, it: SituationPhraseLink) -> ft.Container:
@@ -424,11 +600,9 @@ class DatabaseView(ft.Column):
             await self._toggle_ref_click(obj)
 
         badge = theme.get_status_badge(it.weight)
+        k = getattr(it, "kind", "link")
 
-        # Верхняя строка: статус + компактные бейджи + теги
-        meta_items: list[ft.Control] = [
-            ft.Text(badge, size=12),
-        ]
+        meta_items: list[ft.Control] = [ft.Text(badge, size=12)]
 
         if it.is_reference:
             meta_items.append(
@@ -451,9 +625,7 @@ class DatabaseView(ft.Column):
             )
 
         for t in it.tags:
-            meta_items.append(
-                ft.Text(f"#{t}", size=11, color=theme.ACCENT_CYAN)
-            )
+            meta_items.append(ft.Text(f"#{t}", size=11, color=theme.ACCENT_CYAN))
 
         meta_row = ft.Row(
             wrap=True,
@@ -463,7 +635,29 @@ class DatabaseView(ft.Column):
             controls=meta_items,
         )
 
-        # Компактные действия справа: быстрая звезда и меню ⋮ для всего остального
+        menu_items = [
+            ft.PopupMenuItem(
+                icon=ft.Icons.EDIT_OUTLINED,
+                content="Редактировать",
+                on_click=lambda e, obj=it: self._open_edit_link(obj),
+            ),
+        ]
+        if k != "qa":
+            menu_items.append(
+                ft.PopupMenuItem(
+                    icon=ft.Icons.ADD_LINK,
+                    content="Привязать ситуацию" if k == "quote" else "Добавить другую ситуацию",
+                    on_click=lambda e, p=it.phrase: self._quick_fill_phrase(p),
+                )
+            )
+        menu_items.append(
+            ft.PopupMenuItem(
+                icon=ft.Icons.DELETE_OUTLINE,
+                content="Удалить",
+                on_click=on_del_click,
+            )
+        )
+
         actions_row = ft.Row(
             spacing=0,
             tight=True,
@@ -480,23 +674,7 @@ class DatabaseView(ft.Column):
                     icon_size=18,
                     icon_color=ft.Colors.GREY_400,
                     tooltip="Действия",
-                    items=[
-                        ft.PopupMenuItem(
-                            icon=ft.Icons.EDIT_OUTLINED,
-                            content="Редактировать",
-                            on_click=lambda e, obj=it: self._open_edit_link(obj),
-                        ),
-                        ft.PopupMenuItem(
-                            icon=ft.Icons.ADD_LINK,
-                            content="Добавить другую ситуацию",
-                            on_click=lambda e, p=it.phrase: self._quick_fill_phrase(p),
-                        ),
-                        ft.PopupMenuItem(
-                            icon=ft.Icons.DELETE_OUTLINE,
-                            content="Удалить",
-                            on_click=on_del_click,
-                        ),
-                    ],
+                    items=menu_items,
                 ),
             ],
         )
@@ -535,30 +713,33 @@ class DatabaseView(ft.Column):
 
         filtered_links = []
         for item in all_links:
+            k = getattr(item, "kind", "link")
+            if self.kind_filter != "all" and k != self.kind_filter:
+                continue
             if self.status_filter != "all" and theme.get_status_code(item.weight) != self.status_filter:
                 continue
-            if self.tag_filter == "__new__":
-                if item.practiced_count != 0:
-                    continue
-            elif self.tag_filter == "__ai__":
-                if not item.is_ai:
-                    continue
-            elif self.tag_filter == "__ref__":
-                if not item.is_reference:
-                    continue
-            elif self.tag_filter != "all" and self.tag_filter not in item.tags:
+            if self.special_filter == "new" and item.practiced_count != 0:
                 continue
+            if self.special_filter == "ai" and not item.is_ai:
+                continue
+            if self.special_filter == "ref" and not item.is_reference:
+                continue
+            if self.tag_filter != "all" and self.tag_filter not in item.tags:
+                continue
+
             if self.search_query:
                 in_sit = self.search_query in item.situation.lower()
                 in_phr = self.search_query in item.phrase.lower()
                 in_tag = any(self.search_query in t.lower() for t in item.tags)
                 in_ai = self.search_query in ("ии", "ai") and item.is_ai
                 in_ref = self.search_query in ("эталон", "эталоны") and item.is_reference
-                if not (in_sit or in_phr or in_tag or in_ai or in_ref):
+                in_qa = self.search_query in ("вопрос", "вопросы") and k == "qa"
+                in_quote = self.search_query in ("цитата", "цитаты") and k == "quote"
+                if not (in_sit or in_phr or in_tag or in_ai or in_ref or in_qa or in_quote):
                     continue
             filtered_links.append(item)
 
-        self.results_count_text.value = f"Найдено связей: {len(filtered_links)} из {len(all_links)}"
+        self.results_count_text.value = f"Найдено карточек: {len(filtered_links)} из {len(all_links)}"
 
         if not filtered_links:
             self.db_list_view.controls.append(
@@ -571,15 +752,64 @@ class DatabaseView(ft.Column):
             self._page.update()
             return
 
-        grouped: dict[str, list[SituationPhraseLink]] = {}
-        for item in filtered_links:
-            grouped.setdefault(item.situation, []).append(item)
+        # Считаем лимит строго по количеству карточек, а не по числу групп
+        limited_links = filtered_links[: self.visible_groups_limit]
 
-        group_items = list(grouped.items())
-        visible_groups = group_items[: self.visible_groups_limit]
+        grouped: dict[tuple[str, str], list[SituationPhraseLink]] = {}
+        for item in limited_links:
+            k = getattr(item, "kind", "link")
+            group_key = ("quote", "") if k == "quote" else (k, item.situation)
+            grouped.setdefault(group_key, []).append(item)
 
-        for sit, items in visible_groups:
+        for (group_kind, sit), items in grouped.items():
             phrase_cards = [self._build_phrase_card(it) for it in items]
+
+            if group_kind == "quote":
+                header_row = ft.Row([
+                    ft.Text(
+                        "📜 Цитаты и мысли (без ситуации)",
+                        weight=ft.FontWeight.BOLD,
+                        size=15,
+                        color=theme.ACCENT_AMBER,
+                        expand=True,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                        tooltip="Добавить ещё цитату",
+                        icon_color=theme.ACCENT_GREEN,
+                        icon_size=20,
+                        on_click=lambda e: self._quick_fill_quote(),
+                    ),
+                ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+            else:
+                prefix = "❓" if group_kind == "qa" else "📍"
+                header_color = theme.ACCENT_CYAN if group_kind == "qa" else theme.ACCENT_BLUE
+                edit_tip = "Изменить текст вопроса" if group_kind == "qa" else "Изменить текст ситуации для всех фраз"
+                add_tip = "Добавить ещё вариант ответа" if group_kind == "qa" else "Добавить ещё фразу к этой ситуации"
+
+                header_row = ft.Row([
+                    ft.Text(
+                        f"{prefix} {sit}",
+                        weight=ft.FontWeight.BOLD,
+                        size=15,
+                        color=header_color,
+                        expand=True,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.EDIT_OUTLINED,
+                        tooltip=edit_tip,
+                        icon_size=18,
+                        icon_color=ft.Colors.GREY_400,
+                        on_click=lambda e, s=sit, gk=group_kind: self._open_rename_situation(s, kind=gk),
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                        tooltip=add_tip,
+                        icon_color=theme.ACCENT_GREEN,
+                        icon_size=20,
+                        on_click=lambda e, s=sit, gk=group_kind: self._quick_fill_situation(s, kind=gk),
+                    ),
+                ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
             self.db_list_view.controls.append(
                 ft.Container(
@@ -587,35 +817,13 @@ class DatabaseView(ft.Column):
                     bgcolor=theme.CARD_BG,
                     border_radius=12,
                     content=ft.Column([
-                        ft.Row([
-                            ft.Text(
-                                f"📍 {sit}",
-                                weight=ft.FontWeight.BOLD,
-                                size=15,
-                                color=theme.ACCENT_BLUE,
-                                expand=True,
-                            ),
-                            ft.IconButton(
-                                icon=ft.Icons.EDIT_OUTLINED,
-                                tooltip="Изменить текст ситуации для всех фраз",
-                                icon_size=18,
-                                icon_color=ft.Colors.GREY_400,
-                                on_click=lambda e, s=sit: self._open_rename_situation(s),
-                            ),
-                            ft.IconButton(
-                                icon=ft.Icons.ADD_CIRCLE_OUTLINE,
-                                tooltip="Добавить еще фразу к этой ситуации",
-                                icon_color=theme.ACCENT_GREEN,
-                                icon_size=20,
-                                on_click=lambda e, s=sit: self._quick_fill_situation(s),
-                            ),
-                        ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        header_row,
                         ft.Column(phrase_cards, spacing=8),
                     ], spacing=8),
                 )
             )
 
-        remaining = len(group_items) - len(visible_groups)
+        remaining = len(filtered_links) - len(limited_links)
         if remaining > 0:
             self.db_list_view.controls.append(
                 ft.OutlinedButton(
@@ -625,3 +833,4 @@ class DatabaseView(ft.Column):
             )
 
         self._page.update()
+

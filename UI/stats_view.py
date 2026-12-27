@@ -14,7 +14,8 @@ class StatsView(ft.Column):
         self.repo = repo
 
         self.search_query = ""
-        self.status_filter = "all"
+        self.kind_filter = "all"     # "all", "link", "qa", "quote"
+        self.status_filter = "all"   # "all", "hard", "mid", "easy"
         self.sort_desc = False
         self.display_limit = self.PAGE_SIZE
 
@@ -24,9 +25,10 @@ class StatsView(ft.Column):
         self.best_score_text = ft.Text("0", size=18, weight=ft.FontWeight.BOLD, color=theme.ACCENT_GREEN)
 
         self.percent_text = ft.Text("0%", size=32, weight=ft.FontWeight.BOLD, color=theme.ACCENT_GREEN)
-        self.subtitle_text = ft.Text("Освоено 0 из 0 связей", size=14, color=ft.Colors.GREY_400)
+        self.subtitle_text = ft.Text("Освоено 0 из 0 карточек", size=14, color=ft.Colors.GREY_400)
         self.progress_bar = ft.ProgressBar(value=0, color=theme.ACCENT_GREEN, bgcolor=ft.Colors.GREY_800, height=10, border_radius=5)
         self.total_practices_text = ft.Text("Всего прохождений: 0", size=15, weight=ft.FontWeight.W_500, color=theme.ACCENT_AMBER)
+        self.kinds_breakdown_text = ft.Text("📍 Связок: 0  •  ❓ Вопросов: 0  •  📜 Цитат: 0", size=12, color=ft.Colors.GREY_400)
 
         self.hard_count_text = ft.Text("0", size=18, weight=ft.FontWeight.BOLD, color=theme.ACCENT_RED)
         self.mid_count_text = ft.Text("0", size=18, weight=ft.FontWeight.BOLD, color=theme.ACCENT_AMBER)
@@ -43,6 +45,20 @@ class StatsView(ft.Column):
             suffix=ft.IconButton(icon=ft.Icons.CLEAR, icon_size=16, on_click=self._clear_search),
         )
         self.sort_btn = ft.IconButton(icon=ft.Icons.ARROW_UPWARD, tooltip="Сортировка по прохождениям", on_click=self._toggle_sort)
+
+        self.kind_filter_tabs = ft.SegmentedButton(
+            selected={"all"},
+            allow_multiple_selection=False,
+            on_change=self._on_kind_filter_change,
+            expand=True,
+            segments=[
+                ft.Segment(value="all", label=ft.Text("Все", size=11)),
+                ft.Segment(value="link", label=ft.Text("📍 Связки", size=11)),
+                ft.Segment(value="qa", label=ft.Text("❓ Вопросы", size=11)),
+                ft.Segment(value="quote", label=ft.Text("📜 Цитаты", size=11)),
+            ],
+        )
+
         self.filter_tabs = ft.SegmentedButton(
             selected={"all"},
             allow_multiple_selection=False,
@@ -99,7 +115,8 @@ class StatsView(ft.Column):
                 self.progress_bar,
                 ft.Divider(height=8),
                 self.total_practices_text,
-            ], spacing=10),
+                self.kinds_breakdown_text,
+            ], spacing=8),
         )
 
         summary_card = ft.Container(
@@ -119,6 +136,7 @@ class StatsView(ft.Column):
             summary_card,
             ft.Text("📋 Журнал прохождений:", size=15, weight=ft.FontWeight.BOLD),
             ft.Row([self.search_input, self.sort_btn], spacing=6),
+            ft.Row([self.kind_filter_tabs]),
             ft.Row([self.filter_tabs]),
             self.detailed_list,
         ]
@@ -136,6 +154,10 @@ class StatsView(ft.Column):
     async def _clear_search(self, e):
         self.search_input.value = ""
         self.search_query = ""
+        await self.render(reset_limit=True)
+
+    async def _on_kind_filter_change(self, e):
+        self.kind_filter = list(e.control.selected)[0]
         await self.render(reset_limit=True)
 
     async def _on_filter_change(self, e):
@@ -157,7 +179,7 @@ class StatsView(ft.Column):
 
         act = await self.repo.get_activity_stats()
         self.streak_text.value = f"{act['streak']} дн."
-        self.today_text.value = f"{act['today_count']} фраз"
+        self.today_text.value = f"{act['today_count']} шт."
         self.best_score_text.value = str(act["best_score"])
 
         all_links = self.repo.get_all()
@@ -168,6 +190,7 @@ class StatsView(ft.Column):
             self.subtitle_text.value = "База пока пуста"
             self.progress_bar.value = 0
             self.total_practices_text.value = "Всего прохождений: 0"
+            self.kinds_breakdown_text.value = "📍 Связок: 0  •  ❓ Вопросов: 0  •  📜 Цитат: 0"
             self.hard_count_text.value = self.mid_count_text.value = self.easy_count_text.value = "0"
             self.detailed_list.controls.clear()
             self._page.update()
@@ -176,9 +199,20 @@ class StatsView(ft.Column):
         hard_cnt = 0
         easy_cnt = 0
         total_runs = 0
+        link_cnt = 0
+        qa_cnt = 0
+        quote_cnt = 0
         filtered: list[SituationPhraseLink] = []
 
         for item in all_links:
+            k = getattr(item, "kind", "link")
+            if k == "qa":
+                qa_cnt += 1
+            elif k == "quote":
+                quote_cnt += 1
+            else:
+                link_cnt += 1
+
             code = theme.get_status_code(item.weight)
             if code == "hard":
                 hard_cnt += 1
@@ -186,15 +220,20 @@ class StatsView(ft.Column):
                 easy_cnt += 1
             total_runs += item.practiced_count
 
+            if self.kind_filter != "all" and k != self.kind_filter:
+                continue
             if self.status_filter != "all" and code != self.status_filter:
                 continue
             if self.search_query:
                 q = self.search_query
-                if not (
-                    q in item.situation.lower()
-                    or q in item.phrase.lower()
-                    or any(q in t.lower() for t in item.tags)
-                ):
+                in_sit = q in item.situation.lower()
+                in_phr = q in item.phrase.lower()
+                in_tag = any(q in t.lower() for t in item.tags)
+                in_ai = q in ("ии", "ai") and item.is_ai
+                in_ref = q in ("эталон", "эталоны") and item.is_reference
+                in_qa = q in ("вопрос", "вопросы") and k == "qa"
+                in_quote = q in ("цитата", "цитаты") and k == "quote"
+                if not (in_sit or in_phr or in_tag or in_ai or in_ref or in_qa or in_quote):
                     continue
             filtered.append(item)
 
@@ -202,9 +241,10 @@ class StatsView(ft.Column):
 
         ratio = easy_cnt / total
         self.percent_text.value = f"{int(ratio * 100)}%"
-        self.subtitle_text.value = f"Освоено {easy_cnt} из {total} связей"
+        self.subtitle_text.value = f"Освоено {easy_cnt} из {total} карточек"
         self.progress_bar.value = ratio
         self.total_practices_text.value = f"⚡ Всего прохождений: {total_runs}"
+        self.kinds_breakdown_text.value = f"📍 Связок: {link_cnt}  •  ❓ Вопросов: {qa_cnt}  •  📜 Цитат: {quote_cnt}"
 
         self.hard_count_text.value = str(hard_cnt)
         self.mid_count_text.value = str(mid_cnt)
@@ -218,17 +258,31 @@ class StatsView(ft.Column):
             self._page.update()
             return
 
+        # Сортируем карточки по прохождениям и отсекаем строго по числу карточек
+        sorted_items = sorted(filtered, key=lambda x: x.practiced_count, reverse=self.sort_desc)
+        limited_items = sorted_items[: self.display_limit]
+
         grouped: dict[str, list[SituationPhraseLink]] = {}
-        for item in filtered:
-            grouped.setdefault(item.situation, []).append(item)
+        for item in limited_items:
+            k = getattr(item, "kind", "link")
+            if k == "quote":
+                group_title = "📜 Цитаты (без ситуации)"
+            elif k == "qa":
+                group_title = f"❓ {item.situation}"
+            else:
+                group_title = item.situation
+            grouped.setdefault(group_title, []).append(item)
 
-        sorted_groups = sorted(grouped.items(), key=lambda p: sum(x.practiced_count for x in p[1]), reverse=self.sort_desc)
-        visible_groups = sorted_groups[:self.display_limit]
+        sorted_groups = sorted(
+            grouped.items(),
+            key=lambda p: sum(x.practiced_count for x in p[1]),
+            reverse=self.sort_desc,
+        )
 
-        for sit, items in visible_groups:
-            self.detailed_list.controls.append(build_situation_stat_card(sit, items, self.sort_desc))
+        for sit_title, items in sorted_groups:
+            self.detailed_list.controls.append(build_situation_stat_card(sit_title, items, self.sort_desc))
 
-        remaining = len(sorted_groups) - len(visible_groups)
+        remaining = len(sorted_items) - len(limited_items)
         if remaining > 0:
             self.detailed_list.controls.append(
                 ft.OutlinedButton(

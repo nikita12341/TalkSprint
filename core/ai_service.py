@@ -5,6 +5,7 @@ import time
 import urllib.request
 import urllib.error
 
+
 class GeminiService:
     HOST = "generativelanguage." + "googleapis.com"
     BASE_URL = f"https://{HOST}/v1beta/models"
@@ -63,7 +64,11 @@ class GeminiService:
         self.use_reference = bool(use_reference)
         self.use_tags = bool(use_tags)
         self.coach_style = coach_style if coach_style in self.COACH_STYLES else "balanced"
-        self.sparring_persona = sparring_persona if (sparring_persona == "random" or sparring_persona in self.PERSONAS_MAP) else "random"
+        self.sparring_persona = (
+            sparring_persona
+            if (sparring_persona == "random" or sparring_persona in self.PERSONAS_MAP)
+            else "random"
+        )
         self.temperature = max(0.1, min(1.2, float(temperature)))
         self.custom_prompt = (custom_prompt or "").strip()
 
@@ -180,6 +185,7 @@ class GeminiService:
         reference_variants: list[str] | None = None,
         custom_variants: list[str] | None = None,
         tags: list[str] | None = None,
+        card_kind: str = "link",
     ) -> dict:
         cnt = self.suggestions_count
         style_desc = self.COACH_STYLES.get(self.coach_style, self.COACH_STYLES["balanced"])
@@ -193,11 +199,11 @@ class GeminiService:
             )
             rules.append(
                 "- Опирайся на ⭐ эталонные варианты: оцени, насколько пользователю удалось передать "
-                "заложенный в них речевой приём, точность смысла и интонацию (не требуй дословного совпадения, сравни по сути и подаче)."
+                "заложенный в них смысл, речевой приём и точность формулировки (не требуй дословного совпадения, сравни по сути и подаче)."
             )
         else:
             rules.append(
-                "- Эталонных ограничений нет: оценивай ответ свободно по тому, насколько живо, уместно и уверенно он звучит в этой ситуации."
+                "- Эталонных ограничений нет: оценивай ответ свободно по тому, насколько живо, точно и убедительно он звучит."
             )
 
         if self.use_tags and tags:
@@ -222,23 +228,49 @@ class GeminiService:
         extra_context = ("\n".join(context_lines) + "\n") if context_lines else ""
         rules_block = "\n".join(rules)
 
-        if mode == "sit_to_phr":
+        if card_kind == "qa":
+            if mode == "sit_to_phr":
+                task_desc = (
+                    f"Тип карточки: ВОПРОС — ОТВЕТ.\n"
+                    f"Заданный вопрос: «{prompt_text}».\n"
+                    f"{extra_context}"
+                    f"Ответ пользователя: «{user_answer}»."
+                )
+                item_type = "новых сильных, чётких и живых вариантов ответа на этот вопрос"
+            else:
+                task_desc = (
+                    f"Тип карточки: ВОПРОС — ОТВЕТ (обратный режим: дан ответ, нужно сформулировать исходный вопрос).\n"
+                    f"Исходный ответ: «{prompt_text}».\n"
+                    f"{extra_context}"
+                    f"Вопрос, который предложил пользователь: «{user_answer}»."
+                )
+                item_type = "новых точных формулировок вопроса, к которым подходит этот ответ"
+        elif card_kind == "quote":
             task_desc = (
-                f"Ситуация: «{prompt_text}».\n"
+                f"Тип карточки: ЦИТАТА / АФОРИЗМ.\n"
+                f"Цитата: «{prompt_text}».\n"
                 f"{extra_context}"
-                f"Текущий ответ пользователя (фраза): «{user_answer}»."
+                f"Жизненная ситуация или контекст применения, предложенный пользователем: «{user_answer}»."
             )
-            item_type = "новых живых вариантов фразы для этой ситуации"
+            item_type = "новых конкретных жизненных ситуаций, где эту цитату уместно привести"
         else:
-            task_desc = (
-                f"Исходная фраза: «{prompt_text}».\n"
-                f"{extra_context}"
-                f"Ситуация, которую предложил пользователь: «{user_answer}»."
-            )
-            item_type = "новых конкретных жизненных ситуаций, где эта фраза будет звучать уместно"
+            if mode == "sit_to_phr":
+                task_desc = (
+                    f"Ситуация: «{prompt_text}».\n"
+                    f"{extra_context}"
+                    f"Текущий ответ пользователя (фраза): «{user_answer}»."
+                )
+                item_type = "новых живых вариантов фразы для этой ситуации"
+            else:
+                task_desc = (
+                    f"Исходная фраза: «{prompt_text}».\n"
+                    f"{extra_context}"
+                    f"Ситуация, которую предложил пользователь: «{user_answer}»."
+                )
+                item_type = "новых конкретных жизненных ситуаций, где эта фраза будет звучать уместно"
 
         instruction = self._apply_custom_rules(
-            "Ты тренер по живой коммуникации и красноречию. Оцени ответ пользователя.\n"
+            "Ты тренер по живой коммуникации, мышлению и красноречию. Оцени ответ пользователя.\n"
             f"{task_desc}\n\n"
             "Правила оценки:\n"
             f"{rules_block}\n\n"
@@ -288,7 +320,7 @@ class GeminiService:
 
         instruction = self._apply_custom_rules(
             "Ты участвуешь в тренажёре живой речи. Отыграй роль реального собеседника.\n"
-            f"Исходная ситуация: «{situation}».\n"
+            f"Исходная ситуация или вопрос: «{situation}».\n"
             f"Твой характер в этой сцене: {persona_name} ({persona_desc}).\n\n"
             f"Ход разговора:\n{transcript}\n\n"
             "Правила:\n"
@@ -332,14 +364,33 @@ class GeminiService:
             "best_phrase": str(parsed.get("best_phrase", "")).strip(),
         }
 
-    async def generate_cards(self, topic: str, count: int = 5) -> list[dict]:
-        instruction = self._apply_custom_rules(
-            f"Сгенерируй {count} практичных карточек для тренажёра живого общения по теме/книге: «{topic}».\n"
-            "Верни строго JSON-массив объектов на русском языке. Каждый объект должен содержать:\n"
-            '- "situation": конкретная жизненная ситуация (1 короткое предложение);\n'
-            '- "phrase": естественная, сильная фраза для этой ситуации (без клише);\n'
-            '- "tags": массив из 1–2 коротких тегов на русском без символа #.'
-        )
+    async def generate_cards(self, topic: str, count: int = 5, card_kind: str = "link") -> list[dict]:
+        if card_kind == "qa":
+            schema_desc = (
+                f"Сгенерируй {count} практичных карточек формата «Вопрос — Ответ» по теме/книге: «{topic}».\n"
+                "Верни строго JSON-массив объектов на русском языке. Каждый объект должен содержать:\n"
+                '- "situation": чёткий, жизненный вопрос (1 короткое предложение);\n'
+                '- "phrase": сильный, лаконичный и убедительный ответ на этот вопрос;\n'
+                '- "tags": массив из 1–2 коротких тегов на русском без символа #.'
+            )
+        elif card_kind == "quote":
+            schema_desc = (
+                f"Сгенерируй {count} ярких, ёмких цитат или афоризмов по теме/книге/автору: «{topic}».\n"
+                "Верни строго JSON-массив объектов на русском языке. Каждый объект должен содержать:\n"
+                '- "situation": "";\n'
+                '- "phrase": сама цитата или афоризм (без лишних кавычек);\n'
+                '- "tags": массив из 1–2 коротких тегов (например, фамилия автора или тема) без символа #.'
+            )
+        else:
+            schema_desc = (
+                f"Сгенерируй {count} практичных карточек для тренажёра живого общения по теме/книге: «{topic}».\n"
+                "Верни строго JSON-массив объектов на русском языке. Каждый объект должен содержать:\n"
+                '- "situation": конкретная жизненная ситуация (1 короткое предложение);\n'
+                '- "phrase": естественная, сильная фраза для этой ситуации (без клише);\n'
+                '- "tags": массив из 1–2 коротких тегов на русском без символа #.'
+            )
+
+        instruction = self._apply_custom_rules(schema_desc)
         raw = await asyncio.to_thread(self._post_sync, instruction, True)
         parsed = self._parse_json_safe(raw)
         if isinstance(parsed, dict) and isinstance(parsed.get("cards"), list):

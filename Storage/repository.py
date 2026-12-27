@@ -5,9 +5,20 @@ from models.link_model import SituationPhraseLink
 from core.defaults import DEFAULT_LINKS
 
 class LinkRepository:
+    VALID_KINDS = ("link", "qa", "quote")
+
     def __init__(self):
         self.prefs = ft.SharedPreferences()
         self.links: list[SituationPhraseLink] = []
+
+    @classmethod
+    def normalize_kind(cls, kind: str | None, situation: str = "") -> str:
+        k = (kind or "").strip().lower()
+        if k in cls.VALID_KINDS:
+            if k == "quote":
+                return "quote"
+            return k if situation.strip() else "quote"
+        return "quote" if not situation.strip() else "link"
 
     @staticmethod
     def parse_tags(raw_tags: str | list[str]) -> list[str]:
@@ -32,12 +43,30 @@ class LinkRepository:
                 self.links = [SituationPhraseLink.from_dict(item) for item in parsed]
             except Exception:
                 self.links = [
-                    SituationPhraseLink(x.situation, x.phrase, x.weight, 0, list(x.tags), False, x.is_reference)
+                    SituationPhraseLink(
+                        x.situation,
+                        x.phrase,
+                        x.weight,
+                        0,
+                        list(x.tags),
+                        False,
+                        x.is_reference,
+                        getattr(x, "kind", "link"),
+                    )
                     for x in DEFAULT_LINKS
                 ]
         else:
             self.links = [
-                SituationPhraseLink(x.situation, x.phrase, x.weight, 0, list(x.tags), False, x.is_reference)
+                SituationPhraseLink(
+                    x.situation,
+                    x.phrase,
+                    x.weight,
+                    0,
+                    list(x.tags),
+                    False,
+                    x.is_reference,
+                    getattr(x, "kind", "link"),
+                )
                 for x in DEFAULT_LINKS
             ]
 
@@ -52,7 +81,7 @@ class LinkRepository:
         last_date = await self.prefs.get("stat_last_date") or ""
         payload = {
             "app": "TalkSprint",
-            "version": 2,
+            "version": 3,
             "stats": {
                 "streak": act["streak"],
                 "best_score": act["best_score"],
@@ -108,8 +137,12 @@ class LinkRepository:
         else:
             return False, "В JSON не найден список карточек."
 
-        existing_map: dict[tuple[str, str], SituationPhraseLink] = {
-            (item.situation.strip().lower(), item.phrase.strip().lower()): item
+        existing_map: dict[tuple[str, str, str], SituationPhraseLink] = {
+            (
+                item.kind,
+                item.situation.strip().lower(),
+                item.phrase.strip().lower(),
+            ): item
             for item in self.links
         }
 
@@ -120,18 +153,23 @@ class LinkRepository:
             if not isinstance(entry, dict):
                 continue
             incoming = SituationPhraseLink.from_dict(entry)
-            s = incoming.situation.strip()
+            k = self.normalize_kind(incoming.kind, incoming.situation)
+            s = "" if k == "quote" else incoming.situation.strip()
             p = incoming.phrase.strip()
-            if not s or not p:
+
+            if not p:
+                continue
+            if k != "quote" and not s:
                 continue
 
+            incoming.kind = k
             incoming.situation = s
             incoming.phrase = p
             incoming.tags = self.parse_tags(incoming.tags)
             incoming.weight = max(1, min(10, int(incoming.weight)))
             incoming.practiced_count = max(0, int(incoming.practiced_count))
 
-            key = (s.lower(), p.lower())
+            key = (k, s.lower(), p.lower())
             if key in existing_map:
                 target = existing_map[key]
                 target.practiced_count = max(target.practiced_count, incoming.practiced_count)
@@ -160,44 +198,61 @@ class LinkRepository:
                     tags.add(t.strip())
         return sorted(tags, key=lambda t: t.lower())
 
-    def exists(self, situation: str, phrase: str, exclude: SituationPhraseLink | None = None) -> bool:
-        s = situation.strip().lower()
+    def exists(
+        self,
+        situation: str,
+        phrase: str,
+        exclude: SituationPhraseLink | None = None,
+        kind: str = "link",
+    ) -> bool:
+        k = self.normalize_kind(kind, situation)
+        s = "" if k == "quote" else situation.strip().lower()
         p = phrase.strip().lower()
         for item in self.links:
             if exclude is not None and item is exclude:
                 continue
-            if item.situation.strip().lower() == s and item.phrase.strip().lower() == p:
+            item_s = "" if item.kind == "quote" else item.situation.strip().lower()
+            if item.kind == k and item_s == s and item.phrase.strip().lower() == p:
                 return True
         return False
 
     async def add_link(
-            self,
-            situation: str,
-            phrase: str,
-            tags: str | list[str] = "",
-            is_ai: bool = False,
-            is_reference: bool = False,
+        self,
+        situation: str,
+        phrase: str,
+        tags: str | list[str] = "",
+        is_ai: bool = False,
+        is_reference: bool = False,
+        kind: str = "link",
     ) -> bool:
-        s = situation.strip()
+        k = self.normalize_kind(kind, situation)
+        s = "" if k == "quote" else situation.strip()
         p = phrase.strip()
         t_list = self.parse_tags(tags)
-        if not s or not p or self.exists(s, p):
+
+        if not p:
             return False
+        if k != "quote" and not s:
+            return False
+        if self.exists(s, p, kind=k):
+            return False
+
         new_link = SituationPhraseLink(
-            s,
-            p,
+            situation=s,
+            phrase=p,
             weight=6,
             practiced_count=0,
             tags=t_list,
             is_ai=is_ai,
             is_reference=is_reference,
+            kind=k,
         )
         self.links.insert(0, new_link)
         await self.save()
         return True
 
     async def restore_link(self, link: SituationPhraseLink, index: int | None = None) -> bool:
-        if self.exists(link.situation, link.phrase):
+        if self.exists(link.situation, link.phrase, kind=link.kind):
             return False
         if index is not None and 0 <= index <= len(self.links):
             self.links.insert(index, link)
@@ -213,17 +268,40 @@ class LinkRepository:
         new_phrase: str,
         new_tags: str | list[str] = "",
         is_reference: bool | None = None,
+        new_kind: str | None = None,
     ) -> bool:
-        s = new_situation.strip()
+        raw_s = new_situation.strip()
         p = new_phrase.strip()
+        if not p:
+            return False
+
+        if new_kind is not None:
+            k = self.normalize_kind(new_kind, raw_s)
+        elif link.kind == "quote" and raw_s:
+            k = "link"
+        else:
+            k = self.normalize_kind(link.kind, raw_s)
+
+        s = "" if k == "quote" else raw_s
+        if k != "quote" and not s:
+            return False
+
         t_list = self.parse_tags(new_tags)
         ref_val = link.is_reference if is_reference is None else bool(is_reference)
-        if not s or not p:
-            return False
-        if link.situation == s and link.phrase == p and link.tags == t_list and link.is_reference == ref_val:
+
+        if (
+            link.kind == k
+            and link.situation == s
+            and link.phrase == p
+            and link.tags == t_list
+            and link.is_reference == ref_val
+        ):
             return True
-        if self.exists(s, p, exclude=link):
+
+        if self.exists(s, p, exclude=link, kind=k):
             return False
+
+        link.kind = k
         link.situation = s
         link.phrase = p
         link.tags = t_list
@@ -235,23 +313,23 @@ class LinkRepository:
         link.is_reference = not link.is_reference
         await self.save()
 
-    async def rename_situation(self, old_situation: str, new_situation: str):
+    async def rename_situation(self, old_situation: str, new_situation: str, kind: str | None = None):
         new_s = new_situation.strip()
         if not new_s or old_situation == new_s:
             return
 
-        target_map: dict[str, SituationPhraseLink] = {
-            item.phrase.strip().lower(): item
+        target_map: dict[tuple[str, str], SituationPhraseLink] = {
+            (item.kind, item.phrase.strip().lower()): item
             for item in self.links
-            if item.situation == new_s
+            if item.situation == new_s and item.kind != "quote"
         }
 
         updated_links: list[SituationPhraseLink] = []
         for item in self.links:
-            if item.situation == old_situation:
-                phr_key = item.phrase.strip().lower()
-                if phr_key in target_map:
-                    existing = target_map[phr_key]
+            if item.kind != "quote" and item.situation == old_situation and (kind is None or item.kind == kind):
+                key = (item.kind, item.phrase.strip().lower())
+                if key in target_map:
+                    existing = target_map[key]
                     existing.practiced_count += item.practiced_count
                     existing.weight = max(existing.weight, item.weight)
                     existing.tags = self.parse_tags(existing.tags + item.tags)
@@ -275,8 +353,12 @@ class LinkRepository:
     async def adjust_weight(self, mode: str, prompt: str, delta: int):
         changed = False
         for item in self.links:
-            if (mode == "sit_to_phr" and item.situation == prompt) or \
-               (mode == "phr_to_sit" and item.phrase == prompt):
+            if mode == "sit_to_phr":
+                matched = (item.kind != "quote" and item.situation == prompt)
+            else:
+                matched = (item.phrase == prompt)
+
+            if matched:
                 item.weight = max(1, min(10, item.weight + delta))
                 item.practiced_count += 1
                 changed = True
@@ -393,7 +475,6 @@ class LinkRepository:
     async def save_round_duration(self, seconds: int):
         await self.prefs.set("trainer_round_duration", str(int(seconds)))
 
-
     # --- Настройки Gemini API ---
 
     async def get_ai_settings(self) -> dict:
@@ -441,4 +522,3 @@ class LinkRepository:
         await self.prefs.set("gemini_sparring_persona", str(settings.get("sparring_persona", "random")))
         await self.prefs.set("gemini_temperature", str(float(settings.get("temperature", 0.75))))
         await self.prefs.set("gemini_custom_prompt", str(settings.get("custom_prompt", "")).strip())
-
