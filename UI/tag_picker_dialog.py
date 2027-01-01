@@ -12,7 +12,7 @@ def build_tag_picker_dialog(
         hint_text="Начни вводить название тега...",
         prefix_icon=ft.Icons.SEARCH,
         dense=True,
-        autofocus=True,
+        autofocus=False,
     )
     list_col = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=220)
 
@@ -28,8 +28,7 @@ def build_tag_picker_dialog(
                         ft.Icons.CHECK_CIRCLE if is_sel else ft.Icons.PUBLIC,
                         color=theme.ACCENT_GREEN if is_sel else theme.ACCENT_BLUE,
                     ),
-                    scrollable=True,
-        title=ft.Text("Все темы", weight=ft.FontWeight.BOLD if is_sel else ft.FontWeight.NORMAL),
+                    title=ft.Text("Все темы", weight=ft.FontWeight.BOLD if is_sel else ft.FontWeight.NORMAL),
                     on_click=lambda e: pick("all"),
                 )
             )
@@ -74,7 +73,8 @@ def build_tag_picker_dialog(
     render_list()
 
     return ft.AlertDialog(
-        title=ft.Text("🏷️ Выбор темы / тега", size=17, weight=ft.FontWeight.BOLD),
+        scrollable=True, inset_padding=16,
+        title=ft.Text("Выбор темы", size=17, weight=ft.FontWeight.BOLD),
         content=ft.Container(
             width=360,
             content=ft.Column([search_field, list_col], tight=True, spacing=8),
@@ -134,7 +134,7 @@ def multi_picker(page, repo, selected, apply):
 
     search.on_change = refresh
     refresh(False)
-    return ft.AlertDialog(title=ft.Text("Все выбранные теги"), scrollable=True,
+    return ft.AlertDialog(title=ft.Text("Все выбранные теги"), inset_padding=16, scrollable=True,
         content=ft.Container(width=360, content=ft.Column([search, summary, rows], tight=True)),
         actions=[ft.TextButton("Сбросить", on_click=reset), ft.TextButton("Отмена", on_click=lambda _: page.pop_dialog()),
                  ft.FilledButton("Применить", on_click=confirm)])

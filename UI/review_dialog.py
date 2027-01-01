@@ -2,16 +2,21 @@
 import asyncio
 import flet as ft
 from UI import theme
+from UI.tag_editor import TagEditor
 from models.link_model import parse_tags
 
 
-async def save_variant(repo, review, value, tags, is_ai):
+def variant_fields(review, value):
     prompt = review["prompt_text"]
     kind = review["card_kind"]
     reverse = review["mode"] == "phr_to_sit"
-    return await repo.add_link(
-        value if reverse else prompt, prompt if reverse else value, tags=tags, is_ai=is_ai,
-        kind="link" if kind in ("quote", "association") else kind)
+    return (value if reverse else prompt, prompt if reverse else value,
+            "link" if kind in ("quote", "association") else kind)
+
+
+async def save_variant(repo, review, value, tags, is_ai):
+    context, phrase, kind = variant_fields(review, value)
+    return await repo.add_link(context, phrase, tags=tags, is_ai=is_ai, kind=kind)
 
 
 def show_request(page, text):
@@ -21,57 +26,83 @@ def show_request(page, text):
         scrollable=True, actions=[ft.TextButton("Закрыть", on_click=lambda _: page.pop_dialog())]))
 
 
-def save_dialog(view, review, value, is_ai=False):
+def save_dialog(view, review, value, is_ai=False, on_saved=None):
     page = view._page
-    tags = ft.TextField(label="Теги через запятую", value=", ".join(review.get("selected_tags" if is_ai else "tags", [])))
-    status = ft.Text()
+    initial = review.get("tags", [])
+    if is_ai:
+        initial = review.get("selected_tags", initial)
+    tags = TagEditor(page, view.repo.get_all_tags(), initial)
+    values = value if isinstance(value, list) else [value]
+    single = len(values) == 1
+    status = ft.Text(size=13, color=theme.ACCENT_RED, visible=False)
+    submit = ft.FilledButton("Сохранить", icon=ft.Icons.SAVE_OUTLINED)
+    cancel = ft.TextButton("Отмена", on_click=lambda _: page.pop_dialog())
+
     async def save(e):
-        e.control.disabled = True
-        if await save_variant(view.repo, review, value, tags.value, is_ai):
-            page.pop_dialog()
-            if view.on_db_updated:
-                await view.on_db_updated()
-        else:
-            status.value = "Такая запись уже есть в базе"
-            e.control.disabled = False
+        if submit.disabled:
+            return
+        submit.disabled = cancel.disabled = True
         page.update()
-    page.show_dialog(ft.AlertDialog(title=ft.Text("Сохранить в базу"), scrollable=True,
-        content=ft.Column([ft.Text(value), tags, status], tight=True),
-        actions=[ft.TextButton("Отмена", on_click=lambda _: page.pop_dialog()), ft.FilledButton("Сохранить", on_click=save)]))
+        try:
+            saved = 0
+            for item in reversed(values):
+                saved += await save_variant(view.repo, review, item, tags.value, is_ai)
+        except Exception as error:
+            status.value = f"Ошибка сохранения. {error}"
+            status.visible = True
+            submit.disabled = cancel.disabled = False
+            page.update()
+            return
+        page.pop_dialog()
+        if on_saved:
+            on_saved(saved)
+        if view.on_db_updated:
+            await view.on_db_updated()
+        page.update()
+
+    submit.on_click = save
+    page.show_dialog(ft.AlertDialog(
+        title=ft.Text("Сохранить в базу", size=19, weight=ft.FontWeight.BOLD),
+        modal=True, scrollable=True, inset_padding=16,
+        content=ft.Container(width=420, content=ft.Column([
+            ft.Text(values[0] if single else f"Вариантов для сохранения: {len(values)}", selectable=True),
+            tags, status,
+        ], tight=True, spacing=14)),
+        actions=[cancel, submit]))
 
 
-def review_dialog(view, review, *, card=False):
+def review_dialog(view, review, *, card=False, on_mark=None):
     page, repo, ai = view._page, view.repo, view.ai
     answer = review["user_answer"]
     chosen = review.get("selected_tags", review.get("tags", []) if ai.use_tags else [])
-    tags = ft.TextField(label="Теги через запятую", value=", ".join(chosen))
-    suggestions = ft.Row(scroll=ft.ScrollMode.AUTO)
-    context = ft.TextField(label="Дополнительный контекст", multiline=True, max_lines=4,
+    tags = TagEditor(page, repo.get_all_tags(), chosen)
+    context = ft.TextField(label="Свой контекст", multiline=True, max_lines=4,
                            value=review.get("context", ""))
     based = ft.Switch(label="На основе моего ответа", disabled=not bool(answer),
                       value=bool(answer and review.get("build_on_user_answer")))
     hint = ft.Text(size=12, color=theme.ACCENT_CYAN)
-    count = ft.Dropdown(label="Вариантов", visible=card, value="4",
+    count = ft.Dropdown(label="Вариантов", expand=True, value="4",
                         options=[ft.dropdown.Option(str(n), str(n)) for n in (3, 4, 5)])
     status = ft.Text(size=13)
-    results = ft.Column(spacing=8, tight=True)
-    send = ft.FilledButton("Отправить")
+    results = ft.Column(spacing=8, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+    send = ft.FilledButton("Отправить", icon=ft.Icons.SEND)
     close = ft.TextButton("Закрыть", on_click=lambda _: page.pop_dialog())
-    form = ft.Column(tight=True)
-    remove = ft.TextButton("Снять метку «На разбор»", visible=False)
-    defer = ft.TextButton("Разобрать через ИИ позже", visible=not card)
-    all_tags = repo.get_all_tags()
+    form = ft.Column(tight=True, spacing=12)
+    edit = ft.TextButton("Изменить запрос", icon=ft.Icons.TUNE, visible=False)
+
+    def edit_request(e):
+        form.visible = True
+        edit.visible = False
+        page.update()
+
+    edit.on_click = edit_request
+    pending = any(r["id"] == review["id"] for r in repo.pending)
+    remove = ft.TextButton("Снять с разбора", icon=ft.Icons.BOOKMARK_REMOVE_OUTLINED, visible=pending)
+    defer = ft.TextButton("Отложить разбор", icon=ft.Icons.BOOKMARK_ADD_OUTLINED, visible=not card and not pending)
 
     def update(e=None):
         hint.value = ("ИИ оценит ответ и предложит улучшения." if based.value else
                       "С нуля · текущий ответ и эталоны не отправляются.")
-        selected = {t.casefold() for t in parse_tags(tags.value)}
-        def add(tag):
-            tags.value = ", ".join(parse_tags(tags.value) + [tag])
-            update(True)
-        suggestions.controls = [ft.TextButton(f"+ {t}", on_click=lambda _, v=t: add(v))
-                                for t in all_tags if t.casefold() not in selected][:30]
-        suggestions.visible = bool(suggestions.controls)
         if e:
             page.update()
 
@@ -87,11 +118,16 @@ def review_dialog(view, review, *, card=False):
         if e.control is remove:
             await repo.resolve(review["id"])
             remove.visible = False
+            defer.visible = True
             status.value = "Метка снята"
         else:
             prepare()
             await repo.defer(review.copy())
+            remove.visible = True
+            defer.visible = False
             status.value = "Сохранено в «База → На разбор»"
+        if on_mark:
+            on_mark()
         if view.on_db_updated:
             await view.on_db_updated()
         page.update()
@@ -100,10 +136,11 @@ def review_dialog(view, review, *, card=False):
         if send.disabled:
             return
         request = prepare()
-        send.disabled = close.disabled = form.disabled = defer.disabled = True
+        send.disabled = close.disabled = form.disabled = defer.disabled = remove.disabled = True
+        status.color = theme.ACCENT_CYAN
         status.value = "Жду ответ…"
         results.controls.clear()
-        remove.visible = False
+        edit.visible = False
         page.update()
         try:
             data = await asyncio.to_thread(ai._post_json_sync, request)
@@ -113,38 +150,57 @@ def review_dialog(view, review, *, card=False):
             if based.value:
                 results.controls.extend([ft.Text(f"{data['score']}/10 · {data['verdict']}", weight="bold"),
                                          ft.Text(data["feedback"], selectable=True)])
+            snapshot = review.copy()
+            markers = {}
+            save_all = ft.OutlinedButton("Сохранить все", icon=ft.Icons.DONE_ALL, visible=card)
+
+            def refresh_saved(added=None):
+                for text, (button, label) in markers.items():
+                    context_text, phrase, kind = variant_fields(snapshot, text)
+                    saved = repo.exists(context_text, phrase, kind=kind)
+                    button.visible = not saved
+                    label.visible = saved
+                save_all.visible = card and any(button.visible for button, _ in markers.values())
+                if added is not None:
+                    status.value = f"✓ Сохранено в базу: {added}" if added else "Уже есть в базе"
+                    status.color = theme.ACCENT_GREEN
+
             for value in values:
-                results.controls.append(ft.Row([ft.Text(value, expand=True, selectable=True),
-                    ft.IconButton(icon=ft.Icons.ADD, tooltip="Сохранить вариант",
-                                  on_click=lambda _, v=value, r=review.copy(): save_dialog(view, r, v, True))]))
+                button = ft.TextButton("В базу", icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                    on_click=lambda _, v=value: save_dialog(view, snapshot, v, True, refresh_saved))
+                label = ft.Text("✓ В базе", color=theme.ACCENT_GREEN, weight=ft.FontWeight.W_600, size=13)
+                markers[value] = button, label
+                results.controls.append(ft.Container(
+                    padding=12, border_radius=12, bgcolor=theme.CARD_BG,
+                    content=ft.Column([ft.Text(value, selectable=True), button, label], tight=True, spacing=4)))
             if card:
-                saved_tags = review["selected_tags"]
-                async def save_all(ev):
-                    ev.control.disabled = True
-                    added = 0
-                    for value in reversed(values):
-                        added += await save_variant(repo, review, value, saved_tags, True)
-                    status.value = f"Добавлено вариантов: {added}"
-                    if view.on_db_updated:
-                        await view.on_db_updated()
-                    page.update()
-                results.controls.append(ft.OutlinedButton("Сохранить все", on_click=save_all))
+                def save_remaining(ev):
+                    remaining = [v for v, (button, _) in markers.items() if button.visible]
+                    if remaining:
+                        save_dialog(view, snapshot, remaining, True, refresh_saved)
+                save_all.on_click = save_remaining
+                results.controls.append(save_all)
+            refresh_saved()
             remove.visible = any(r["id"] == review["id"] for r in repo.pending)
             status.value = "Разбор готов. Снять метку?" if remove.visible else "Готово"
-            send.content = "Сгенерировать ещё"
+            form.visible = False
+            edit.visible = True
+            send.content = "Ещё варианты"
+            send.icon = ft.Icons.REPLAY
         except Exception as error:
+            form.visible = True
             status.value = str(error)
         finally:
-            send.disabled = close.disabled = form.disabled = defer.disabled = False
+            send.disabled = close.disabled = form.disabled = defer.disabled = remove.disabled = False
             page.update()
 
     send.on_click = generate
     defer.on_click = remove.on_click = mark
-    tags.on_change = based.on_change = update
+    based.on_change = update
     update()
     form.controls = [ft.Text(review["prompt_text"], weight="bold"),
-                     ft.Text(answer, visible=bool(answer)), based, hint, tags, suggestions, context, count,
-                     ft.TextButton("Посмотреть запрос", on_click=lambda _: show_request(page, prepare().preview()))]
-    page.show_dialog(ft.AlertDialog(modal=True, title=ft.Text("Варианты от ИИ" if card else "Разбор через ИИ"),
+                     ft.Text(answer, visible=bool(answer)), based, hint, tags, ft.Divider(height=8), context, ft.Row([count], visible=card),
+                     ft.TextButton("Посмотреть запрос", icon=ft.Icons.VISIBILITY_OUTLINED, on_click=lambda _: show_request(page, prepare().preview()))]
+    page.show_dialog(ft.AlertDialog(modal=True, inset_padding=16, title=ft.Text("Варианты от ИИ" if card else "Разбор через ИИ", size=19),
         scrollable=True, content=ft.Container(width=420, content=ft.Column(
-            [form, status, remove, results, defer], tight=True)), actions=[close, send]))
+            [form, status, remove, edit, results, defer], tight=True)), actions=[close, send]))

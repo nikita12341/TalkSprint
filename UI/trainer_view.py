@@ -87,6 +87,8 @@ class TrainerView(ft.Column):
         self.sparring_dialogue.clear()
         self.timer_progress.visible = False
         self.timer_label.value = ""
+        self.timer_label.visible = False
+        self.badge_row.visible = False
         self.stop_btn.visible = False
         self.retry_start_btn.visible = False
         self.badge_row.controls.clear()
@@ -106,6 +108,7 @@ class TrainerView(ft.Column):
         if self.primary_btn.disabled or self.running:
             return
         self.generation += 1
+        self.timer_label.visible = self.badge_row.visible = False
         if self.practice_mode == "sparring":
             await self._start_sparring_round(continue_dialogue=continue_dialogue)
         elif self.practice_mode == "association":
@@ -157,18 +160,11 @@ class TrainerView(ft.Column):
             ),
         )
 
-        header_row = ft.Row(
-            controls=[
-                self.stat_streak,
-                self.stat_today,
-                self.stat_score,
-                self.stat_total,
-                ft.Container(expand=True),
-                self.settings_btn,
-            ],
-            spacing=5,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
+        header_row = ft.Row([
+            ft.Row([self.stat_streak, self.stat_today, self.stat_score, self.stat_total],
+                   expand=True, wrap=True, spacing=5, run_spacing=4),
+            self.settings_btn,
+        ], spacing=6)
 
         self.mode_summary_text = ft.Text(
             "База • Все типы • 15 сек",
@@ -185,8 +181,8 @@ class TrainerView(ft.Column):
             visible=False,
         )
 
-        self.badge_row = ft.Row(controls=[], wrap=True, spacing=6)
-        self.timer_label = ft.Text("", size=13, weight=ft.FontWeight.BOLD, color=theme.ACCENT_CYAN)
+        self.badge_row = ft.Row(controls=[], wrap=True, spacing=6, run_spacing=4, visible=False)
+        self.timer_label = ft.Text("", visible=False, size=13, weight=ft.FontWeight.BOLD, color=theme.ACCENT_CYAN)
 
         self.stop_btn = ft.IconButton(
             icon=ft.Icons.STOP_CIRCLE_OUTLINED,
@@ -197,10 +193,10 @@ class TrainerView(ft.Column):
             on_click=self._on_stop_click,
         )
 
-        card_top_bar = ft.Row(
+        self.card_top_bar = ft.Row(
             controls=[
-                ft.Container(content=self.badge_row, expand=True),
                 self.timer_label,
+                ft.Container(expand=True),
                 self.stop_btn,
             ],
             spacing=4,
@@ -259,7 +255,8 @@ class TrainerView(ft.Column):
                 spacing=10,
                 controls=[
                     self.timer_progress,
-                    card_top_bar,
+                    self.card_top_bar,
+                    self.badge_row,
                     self.prompt_title,
                     self.prompt_text,
                     self.retry_start_btn,
@@ -295,9 +292,9 @@ class TrainerView(ft.Column):
             header_row,
             self.mode_summary_text,
             self.stage_card,
-            actions_row,
             self.review_container,
-            ft.TextButton("Последний запрос к ИИ", on_click=lambda _: show_request(self._page, self.ai.last_request)),
+            actions_row,
+            ft.TextButton("Последний запрос к ИИ", icon=ft.Icons.HISTORY, on_click=lambda _: show_request(self._page, self.ai.last_request)),
         ]
 
     def _show_snack(self, message: str):
@@ -343,7 +340,7 @@ class TrainerView(ft.Column):
     # -------------------------------------------------------------------------
     # Диалог параметров раунда (с поиском по тегам как во вкладке База)
     # -------------------------------------------------------------------------
-    def _open_round_settings(self, e, initial_state: dict | None = None):
+    def _open_round_settings(self, e):
         all_tags = self.repo.get_all_tags()
         default_tag = self.engine.selected_tag if self.engine.selected_tag in all_tags else "all"
 
@@ -356,21 +353,30 @@ class TrainerView(ft.Column):
             "tech": self.use_random_technique,
             "timer": str(self.round_duration),
         }
-        if initial_state:
-            state.update(initial_state)
+        modes = [
+            ("base", "Моя база", ft.Icons.STYLE_OUTLINED, theme.ACCENT_CYAN),
+            ("sparring", "Спарринг", ft.Icons.FORUM_OUTLINED, theme.ACCENT_AMBER),
+            ("association", "Ассоциации", ft.Icons.LIGHTBULB_OUTLINE, ft.Colors.PURPLE_200),
+        ]
+        mode_row = ft.Row(spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
-        mode_dd = ft.Dropdown(
-            label="Режим тренировки",
-            value=state["mode"],
-            options=[
-                ft.dropdown.Option("base", "🃏 По моей базе карточек"),
-                ft.dropdown.Option("sparring", "🎲 ИИ-спарринг (случайные подколы)"),
-                ft.dropdown.Option("association", "⚡ Разминка ассоциаций (2 слова)"),
-            ],
-        )
+        def choose_mode(key):
+            state["mode"] = key
+            describe(True)
+
+        for key, title, icon, color in modes:
+            mode_row.controls.append(ft.Container(
+                expand=True, padding=ft.Padding.symmetric(vertical=10, horizontal=2),
+                border_radius=12, on_click=lambda _, k=key: choose_mode(k),
+                content=ft.Column([ft.Icon(icon, color=color, size=23),
+                                   ft.Text(title, size=11, text_align=ft.TextAlign.CENTER,
+                                           weight=ft.FontWeight.W_600)],
+                                  tight=True, spacing=6, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            ))
 
         kind_dd = ft.Dropdown(
-            label="Тип карточек (для базы)",
+            expand=True, text_size=14,
+            label="Тип карточек",
             value=state["kind"],
             options=[
                 ft.dropdown.Option("all", "Все типы"),
@@ -381,6 +387,7 @@ class TrainerView(ft.Column):
         )
 
         dir_dd = ft.Dropdown(
+            expand=True, text_size=14,
             label="Направление",
             value="phr_to_sit" if state["kind"] == "quote" else state["dir"],
             disabled=(state["kind"] == "quote"),
@@ -402,6 +409,7 @@ class TrainerView(ft.Column):
         kind_dd.on_select = on_kind_dd_change
 
         status_dd = ft.Dropdown(
+            expand=True, text_size=14,
             label="Статус освоения",
             value=state["status"],
             options=[
@@ -413,13 +421,13 @@ class TrainerView(ft.Column):
             ],
         )
 
-        def _tag_btn_text(tag_val: str) -> str:
+        def _tag_btn_text(tag_val: str):
             if tag_val and tag_val != "all":
-                return f"🏷️ Тема: #{tag_val} ▾"
-            return f"🏷️ Тема / тег: Все ({len(all_tags)}) ▾"
+                return ft.Text(f"#{tag_val}", max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
+            return f"Все теги ({len(all_tags)})"
 
         tag_pick_btn = ft.OutlinedButton(
-            content=_tag_btn_text(state["tag"]),
+            content=_tag_btn_text(state["tag"]), icon=ft.Icons.TAG,
             expand=True,
         )
 
@@ -439,18 +447,11 @@ class TrainerView(ft.Column):
         tag_clear_btn.on_click = on_clear_tag
 
         def on_open_tag_search(ev):
-            state["mode"] = mode_dd.value or state["mode"]
-            state["kind"] = kind_dd.value or state["kind"]
-            state["dir"] = dir_dd.value or state["dir"]
-            state["status"] = status_dd.value or state["status"]
-            state["tech"] = bool(tech_sw.value)
-            state["timer"] = timer_dd.value or state["timer"]
-
-            self._page.pop_dialog()
-
             def on_tag_picked(picked_tag: str):
                 state["tag"] = picked_tag
-                self._open_round_settings(None, initial_state=state)
+                tag_pick_btn.content = _tag_btn_text(picked_tag)
+                tag_clear_btn.visible = picked_tag != "all"
+                self._page.update()
 
             picker_dlg = build_tag_picker_dialog(
                 self._page,
@@ -470,11 +471,12 @@ class TrainerView(ft.Column):
         )
 
         tech_sw = ft.Switch(
-            label="🎯 Случайный приём юмора перед раундом",
+            label="🎯 Приём юмора",
             value=state["tech"],
         )
 
         timer_dd = ft.Dropdown(
+            expand=True, text_size=14,
             label="Таймер на ответ",
             value=state["timer"],
             options=[
@@ -488,15 +490,21 @@ class TrainerView(ft.Column):
             ],
         )
 
+        base_options = ft.Column([ft.Row([kind_dd]), ft.Row([dir_dd]), ft.Row([status_dd])],
+                                 tight=True, spacing=14)
         hint = ft.Text(size=12, color=theme.ACCENT_CYAN)
         def describe(ev=None):
-            base = mode_dd.value == "base"
-            kind_dd.visible = dir_dd.visible = status_dd.visible = base
+            for tile, (key, _, _, color) in zip(mode_row.controls, modes):
+                selected = state["mode"] == key
+                tile.bgcolor = ft.Colors.with_opacity(0.15, color) if selected else theme.CARD_BG
+                tile.border = ft.Border.all(1, color if selected else ft.Colors.TRANSPARENT)
+            base = state["mode"] == "base"
+            base_options.visible = base
             hint.value = {
                 "base": "Оба направления выбираются случайно. Цитаты — только в обратном. Новые — до первого завершения.",
                 "sparring": "Отвечай собеседнику. «Продолжить» передаёт всю историю текущего диалога.",
                 "association": "Объедини два слова неожиданным сравнением или шуткой.",
-            }[mode_dd.value]
+            }[state["mode"]]
             if kind_dd.value == "qa":
                 dir_dd.options[1].text = "Вопрос → Ответ"
                 dir_dd.options[2].text = "Ответ → Вопрос"
@@ -505,16 +513,15 @@ class TrainerView(ft.Column):
                 dir_dd.options[2].text = "Фраза → Контекст"
             if ev:
                 self._page.update()
-        mode_dd.on_select = describe
         describe()
 
         async def apply_settings(ev):
-            if self.running or self.primary_btn.disabled:
+            if self.running or self.primary_btn.disabled or self.practice_mode != state["mode"]:
                 self._reset_round_ui()
             selected_kind = kind_dd.value or "all"
             selected_dir = "phr_to_sit" if selected_kind == "quote" else (dir_dd.value or "sit_to_phr")
 
-            self.practice_mode = mode_dd.value or "base"
+            self.practice_mode = state["mode"]
             self.engine.set_kind_filter(selected_kind)
             self.engine.set_mode(selected_dir)
             self.engine.set_status_filter(status_dd.value or "all")
@@ -528,22 +535,20 @@ class TrainerView(ft.Column):
             self._page.update()
 
         dlg = ft.AlertDialog(
-            title=ft.Text("🎛 Параметры раунда", size=18, weight=ft.FontWeight.BOLD),
-            content=ft.Column(
+            title=ft.Text("Параметры раунда", size=19, weight=ft.FontWeight.BOLD),
+            inset_padding=16, scrollable=True,
+            content=ft.Container(width=440, content=ft.Column(
                 tight=True,
-                spacing=10,
-                scroll=ft.ScrollMode.AUTO,
+                spacing=14,
                 controls=[
-                    mode_dd,
+                    mode_row,
                     hint,
-                    kind_dd,
-                    dir_dd,
-                    status_dd,
+                    base_options,
                     tag_picker_row,
                     tech_sw,
-                    timer_dd,
+                    ft.Row([timer_dd]),
                 ],
-            ),
+            )),
             actions=[
                 ft.TextButton("Отмена", on_click=lambda _: self._page.pop_dialog()),
                 ft.FilledButton("Применить", on_click=apply_settings),
@@ -589,6 +594,8 @@ class TrainerView(ft.Column):
     def _begin_round_state(self):
         self._cancel_timer()
         self.running = True
+        self.badge_row.visible = True
+        self.timer_label.visible = True
         self.retry_start_btn.visible = False
         self.review_container.visible = False
         self.review_container.controls.clear()
@@ -756,10 +763,7 @@ class TrainerView(ft.Column):
 
             self._set_technique_banner(res.get("technique"))
 
-            self.badge_row.controls = [
-                self._make_badge("⚡ Ассоциации"),
-                self._make_badge("#юмор"),
-            ]
+            self.badge_row.controls = [self._make_badge("⚡ Ассоциации")]
             self.prompt_title.value = "Свяжи два слова в одну шутку или сравнение:"
             self.prompt_text.value = f"«{w1}»  +  «{w2}»"
             self.answer_input.label = "Твоя шутка / связка"
@@ -845,7 +849,10 @@ class TrainerView(ft.Column):
 
         user_ans = (self.answer_input.value or "").strip()
         self.answer_input.disabled = True
+        self.answer_input.visible = False
+        self.badge_row.visible = False
         self.timer_progress.visible = False
+        self.timer_label.color = theme.ACCENT_AMBER if timed_out else theme.ACCENT_GREEN
         self.timer_label.value = "⏰ Время вышло" if timed_out else "✅ Ответ принят"
         self.stop_btn.visible = False
 
@@ -906,13 +913,18 @@ class TrainerView(ft.Column):
             ft.Text("Твой ответ:", size=12, color=ft.Colors.GREY_400, expand=True),
         ]
         if user_ans:
+            def saved(count):
+                save_own_btn.icon = ft.Icons.CHECK_CIRCLE
+                save_own_btn.tooltip = "В базе"
+                save_own_btn.disabled = True
+                user_header_controls[0].value = "Твой ответ · ✓ В базе" if count else "Твой ответ · Уже в базе"
             save_own_btn = ft.IconButton(
                 icon=ft.Icons.ADD_CIRCLE_OUTLINE,
                 icon_color=theme.ACCENT_GREEN,
                 icon_size=20,
                 tooltip="Сохранить свой ответ в базу",
             )
-            save_own_btn.on_click = lambda _: save_dialog(self, review, user_ans)
+            save_own_btn.on_click = lambda _: save_dialog(self, review, user_ans, on_saved=saved)
             user_header_controls.append(save_own_btn)
 
         self.review_container.controls.append(
@@ -937,26 +949,17 @@ class TrainerView(ft.Column):
 
         # 2. Эталоны из базы и кнопки сложности (в режиме базы)
         if self.practice_mode == "base" and self.engine.current_prompt:
-            variants = self.engine.get_matching_variants()
+            variants = list(self.engine.round_items)
             if variants:
-                self.review_container.controls.append(
-                    ft.Container(
-                        padding=12,
-                        border_radius=12,
-                        bgcolor=theme.CARD_BG,
-                        content=ft.Column(
-                            spacing=6,
-                            controls=[
-                                ft.Text("Варианты из твоей базы:", size=12, weight=ft.FontWeight.BOLD, color=theme.ACCENT_BLUE),
-                                *[ft.Text(f"• {v}", size=14, selectable=True) for v in variants[:5]],
-                            ],
-                        ),
-                    )
-                )
+                self.review_container.controls.append(self._variant_list(variants, self.engine.mode))
 
-            btn_hard = ft.OutlinedButton("Сложно", expand=True)
-            btn_mid = ft.OutlinedButton("Норм", expand=True)
-            btn_easy = ft.OutlinedButton("Легко", expand=True)
+            def difficulty(label, color):
+                return ft.OutlinedButton(ft.Text(label, size=13, text_align=ft.TextAlign.CENTER, color=color),
+                    expand=True, style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=2, vertical=10)))
+
+            btn_hard = difficulty("😅 Сложно", theme.ACCENT_RED)
+            btn_mid = difficulty("👌 Норм", theme.ACCENT_AMBER)
+            btn_easy = difficulty("😎 Легко", theme.ACCENT_GREEN)
             rated = False
             async def rate_card(delta: int, msg: str, clicked_btn: ft.OutlinedButton):
                 nonlocal rated
@@ -965,7 +968,7 @@ class TrainerView(ft.Column):
                 rated = True
                 btn_hard.disabled = btn_mid.disabled = btn_easy.disabled = True
                 await self.repo.update_round(set(review["ids"]), delta)
-                clicked_btn.icon = ft.Icons.CHECK
+                clicked_btn.bgcolor = ft.Colors.with_opacity(0.16, theme.ACCENT_CYAN)
                 if self.on_db_updated:
                     await self.on_db_updated()
                 self._show_snack(msg)
@@ -980,17 +983,67 @@ class TrainerView(ft.Column):
             )
 
         async def defer(e):
-            await self.repo.defer(review.copy())
-            e.control.content = "Сохранено в «На разбор»"
-            e.control.disabled = True
+            if any(r["id"] == review["id"] for r in self.repo.pending):
+                await self.repo.resolve(review["id"])
+                self._show_snack("Метка снята")
+            else:
+                await self.repo.defer(review.copy())
+                self._show_snack("Сохранено в «База → На разбор»")
+            sync_mark()
+
+        compact = ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=9, vertical=12))
+        later = ft.OutlinedButton(on_click=defer, style=compact)
+
+        def sync_mark():
+            pending = any(r["id"] == review["id"] for r in self.repo.pending)
+            later.content = "Снять" if pending else "Позже"
+            later.icon = ft.Icons.BOOKMARK_REMOVE_OUTLINED if pending else ft.Icons.BOOKMARK_ADD_OUTLINED
+            later.tooltip = "Снять с разбора" if pending else "Разобрать через ИИ позже"
             self._page.update()
 
+        sync_mark()
         self.review_container.controls.extend([
-            ft.FilledTonalButton("Разобрать через ИИ", on_click=lambda _: review_dialog(self, review)),
-            ft.TextButton("Разобрать через ИИ позже", on_click=defer),
+            ft.Text("Разбор ответа", size=13, color=theme.ACCENT_CYAN, weight=ft.FontWeight.W_600),
+            ft.Row([
+                ft.FilledTonalButton("Разобрать с ИИ", icon=ft.Icons.AUTO_AWESOME, style=compact,
+                    on_click=lambda _: review_dialog(self, review, on_mark=sync_mark)),
+                later,
+            ], wrap=True, spacing=6, run_spacing=4),
         ])
         if self.practice_mode == "sparring":
-            self.review_container.controls.extend([
-                ft.OutlinedButton("Продолжить диалог", on_click=lambda _: self._page.run_task(self.start_round, True)),
-                ft.TextButton("Завершить диалог", on_click=self._on_stop_click),
-            ])
+            self.review_container.controls.append(ft.Row([
+                ft.FilledButton("Продолжить", icon=ft.Icons.FORUM_OUTLINED, style=compact,
+                                on_click=lambda _: self._page.run_task(self.start_round, True)),
+                ft.TextButton("Завершить", icon=ft.Icons.FLAG_OUTLINED, style=compact, on_click=self._on_stop_click),
+            ], wrap=True, spacing=6))
+
+    def _variant_list(self, variants, mode):
+        body = ft.Column(spacing=8, tight=True)
+        more = ft.TextButton("Ещё варианты", icon=ft.Icons.EXPAND_MORE)
+        pending = {i for review in self.repo.pending for i in review.get("ids", [])}
+
+        def append(e=None):
+            start = len(body.controls)
+            for item in variants[start:start + 5]:
+                value = item.phrase if mode == "sit_to_phr" else item.situation
+                labels = [self._make_badge("🤖 ИИ" if item.is_ai else "Свой вариант")]
+                if item.is_reference:
+                    labels.append(self._make_badge("⭐ Эталон", fg=theme.ACCENT_AMBER))
+                if item.id in pending:
+                    labels.append(self._make_badge("На разбор", fg=theme.ACCENT_BLUE))
+                body.controls.append(ft.Column([
+                    ft.Row(labels, wrap=True, spacing=5, run_spacing=4),
+                    ft.Text(value or "Предложи свой контекст для цитаты", size=14, selectable=True),
+                    ft.Text("  ".join(f"#{t}" for t in item.tags), color=theme.ACCENT_CYAN,
+                            size=12, visible=bool(item.tags)),
+                ], tight=True, spacing=4))
+            more.visible = len(body.controls) < len(variants)
+            if e:
+                self._page.update()
+
+        more.on_click = append
+        append()
+        return ft.Container(padding=12, border_radius=12, bgcolor=theme.CARD_BG, content=ft.Column([
+            ft.Text(f"Варианты из базы · {len(variants)}", size=13, weight=ft.FontWeight.BOLD,
+                    color=theme.ACCENT_BLUE), body, more,
+        ], tight=True, spacing=8))

@@ -243,7 +243,7 @@ class UpgradeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.ai, "_post_json_sync", side_effect=RuntimeError("Нет сети")) as post:
             await dialog.actions[-1].on_click(None)
             self.assertIn("Теги: юмор", post.call_args.args[0].prompt)
-            self.assertFalse(dialog.content.content.controls[2].visible)
+            self.assertTrue(dialog.content.content.controls[2].visible)
             self.assertTrue(self.repo.pending)
 
     async def test_permission_shortcut_and_no_reschedule(self):

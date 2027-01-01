@@ -2,7 +2,7 @@ import flet as ft
 from models.link_model import SituationPhraseLink
 from UI import theme
 
-from models.link_model import parse_tags
+from UI.tag_editor import TagEditor
 
 
 def build_edit_link_dialog(
@@ -14,8 +14,6 @@ def build_edit_link_dialog(
     current_kind = getattr(link, "kind", "link")
     if current_kind not in ("link", "qa", "quote"):
         current_kind = "link"
-
-    merged_tags = all_tags or []
 
     kind_tabs = ft.SegmentedButton(
         selected={current_kind},
@@ -42,16 +40,10 @@ def build_edit_link_dialog(
         min_lines=1,
         max_lines=3,
     )
-    tag_field = ft.TextField(
-        label="Теги через запятую",
-        value=", ".join(link.tags),
-        prefix_icon=ft.Icons.TAG,
-        dense=True,
-    )
-    quick_tags_row = ft.Row(spacing=6, scroll=ft.ScrollMode.AUTO)
+    tag_field = TagEditor(page, all_tags or [], link.tags)
 
     ref_checkbox = ft.Checkbox(
-        label="⭐ Эталонный вариант (образец подачи)",
+        label="⭐ Эталон",
         value=bool(link.is_reference),
         active_color=theme.ACCENT_AMBER,
     )
@@ -60,7 +52,7 @@ def build_edit_link_dialog(
     def sync_kind_ui(k_val: str):
         if k_val == "quote":
             sit_field.visible = True
-            sit_field.label = "Контекст (создаст отдельную связку)"
+            sit_field.label = "Контекст для связки"
             phr_field.label = "Цитата или мысль"
         elif k_val == "qa":
             sit_field.visible = True
@@ -77,49 +69,6 @@ def build_edit_link_dialog(
 
     kind_tabs.on_change = on_kind_change
     sync_kind_ui(current_kind)
-
-    def rebuild_suggestions(e=None):
-        quick_tags_row.controls.clear()
-        raw_val = tag_field.value or ""
-        parts = raw_val.split(",")
-        typing_fragment = parts[-1].strip().lstrip("#").lower()
-        already_selected = {t.lower() for t in parse_tags(raw_val)}
-
-        if typing_fragment:
-            matched = [
-                t for t in merged_tags
-                if typing_fragment in t.lower() and t.lower() not in already_selected
-            ]
-            matched.sort(key=lambda t: (0 if t.lower().startswith(typing_fragment) else 1, t.lower()))
-        else:
-            matched = [t for t in merged_tags if t.lower() not in already_selected]
-
-        if not matched:
-            quick_tags_row.visible = False
-        else:
-            quick_tags_row.visible = True
-            for t in matched[:15]:
-                quick_tags_row.controls.append(
-                    ft.TextButton(
-                        content=f"+ #{t}",
-                        on_click=lambda ev, val=t: apply_tag(val),
-                    )
-                )
-        if e is not None:
-            page.update()
-
-    def apply_tag(tag_val: str):
-        raw_val = tag_field.value or ""
-        parts = raw_val.split(",")
-        committed = parse_tags(",".join(parts[:-1])) if len(parts) > 1 else []
-        if tag_val.lower() not in {t.lower() for t in committed}:
-            committed.append(tag_val)
-        tag_field.value = ", ".join(committed) + ", "
-        rebuild_suggestions()
-        page.update()
-
-    tag_field.on_change = rebuild_suggestions
-    rebuild_suggestions()
 
     async def handle_save(e):
         selected_kind = list(kind_tabs.selected)[0]
@@ -149,16 +98,16 @@ def build_edit_link_dialog(
         page.pop_dialog()
 
     dlg = ft.AlertDialog(
-        title=ft.Text("✏️ Редактировать карточку", size=18, weight=ft.FontWeight.BOLD),
-        content=ft.Column([
+        scrollable=True, inset_padding=16,
+        title=ft.Text("Редактировать карточку", size=18, weight=ft.FontWeight.BOLD),
+        content=ft.Container(width=440, content=ft.Column([
             ft.Row([kind_tabs]),
             sit_field,
             phr_field,
             tag_field,
-            quick_tags_row,
             ref_checkbox,
             err_text,
-        ], tight=True, spacing=8, scroll=ft.ScrollMode.AUTO),
+        ], tight=True, spacing=14)),
         actions=[
             ft.TextButton("Отмена", on_click=lambda e: page.pop_dialog()),
             ft.FilledButton("Сохранить", on_click=handle_save),

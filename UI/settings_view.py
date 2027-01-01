@@ -50,87 +50,36 @@ class SettingsView(ft.Column):
         )
 
         self.provider = "gemini"
-        self.provider_dropdown = ft.Dropdown(label="Провайдер ИИ", value=self.provider,
+        self.provider_dropdown = ft.Dropdown(label="Провайдер ИИ", value=self.provider, expand=True,
             options=[ft.dropdown.Option("gemini", "Google Gemini"), ft.dropdown.Option("groq", "Groq")],
             on_select=self._change_provider)
-        self.model_dropdown = ft.Dropdown(label="Модель", dense=True, expand=True, on_select=self._on_save_ai)
+        self.model_dropdown = ft.Dropdown(label="Модель", text_size=13, expand=True, on_select=self._on_save_ai)
 
-        self.suggestions_count_dropdown = ft.Dropdown(
-            label="Вариантов-советов при оценке",
-            value="3",
-            dense=True,
-            expand=True,
-            on_select=self._on_save_ai,
-            options=[
-                ft.dropdown.Option(key="1", text="1 вариант"),
-                ft.dropdown.Option(key="2", text="2 варианта"),
-                ft.dropdown.Option(key="3", text="3 варианта (оптимально)"),
-                ft.dropdown.Option(key="4", text="4 варианта"),
-                ft.dropdown.Option(key="5", text="5 вариантов"),
-            ],
-        )
+        def choice(label, default, entries):
+            return ft.Dropdown(label=label, value=default, expand=True, text_size=14,
+                               on_select=self._on_save_ai, menu_height=300,
+                               options=[ft.dropdown.Option(key, name) for key, name in entries])
 
-        self.coach_style_dropdown = ft.Dropdown(
-            label="Манера и строгость тренера",
-            value="balanced",
-            dense=True,
-            expand=True,
-            on_select=self._on_save_ai,
-            options=[
-                ft.dropdown.Option(key="balanced", text="⚖️ Сбалансированный (плюсы + рост)"),
-                ft.dropdown.Option(key="soft", text="🤝 Мягкий наставник (поддержка)"),
-                ft.dropdown.Option(key="strict", text="🔥 Жёсткий переговорщик (без воды)"),
-                ft.dropdown.Option(key="humor", text="😎 С юмором и лёгкостью"),
-            ],
-        )
-
-        self.sparring_persona_dropdown = ft.Dropdown(
-            label="Характер собеседника в спарринге",
-            value="random",
-            dense=True,
-            expand=True,
-            on_select=self._on_save_ai,
-            options=[
-                ft.dropdown.Option(key="random", text="🎲 Случайный каждый раз"),
-                ft.dropdown.Option(key="skeptic", text="😒 Скептик (недоверие, возражения)"),
-                ft.dropdown.Option(key="busy", text="⚡ Спешит / занят (коротко)"),
-                ft.dropdown.Option(key="reserved", text="😐 Сдержанный (закрытый)"),
-                ft.dropdown.Option(key="debater", text="🤔 Любит поспорить"),
-                ft.dropdown.Option(key="friendly", text="🙂 Открытый (ждёт инициативы)"),
-            ],
-        )
-
-        self.gen_complexity_dropdown = ft.Dropdown(
-            label="Уровень простоты и фантазии ИИ",
-            value="simple",
-            dense=True,
-            expand=True,
-            on_select=self._on_save_ai,
-            options=[
-                ft.dropdown.Option(key="simple", text="🏠 Простой и бытовой (частые слова и понятные советы)"),
-                ft.dropdown.Option(key="balanced", text="⚖️ Сбалансированный (живой разговор и яркие идеи)"),
-                ft.dropdown.Option(key="creative", text="🎨 Максимальная фантазия (смелые образы и ходы)"),
-            ],
-        )
-
+        self.suggestions_count_dropdown = choice("Вариантов ответа", "3", [(str(n), str(n)) for n in range(1, 6)])
+        self.coach_style_dropdown = choice("Стиль тренера", "balanced", [
+            ("balanced", "⚖️ Сбалансированный"), ("soft", "🤝 Мягкий"),
+            ("strict", "🔥 Строгий"), ("humor", "😎 С юмором"),
+        ])
+        self.sparring_persona_dropdown = choice("Собеседник", "random", [
+            ("random", "🎲 Случайный"), ("skeptic", "😒 Скептик"),
+            ("busy", "⚡ Спешащий"), ("reserved", "😐 Сдержанный"),
+            ("debater", "🤔 Спорщик"), ("friendly", "🙂 Открытый"),
+        ])
+        self.gen_complexity_dropdown = choice("Язык и фантазия", "simple", [
+            ("simple", "🏠 Простой язык"), ("balanced", "⚖️ Баланс"), ("creative", "🎨 Больше фантазии"),
+        ])
         self.gen_topics_input = ft.TextField(
-            label="Сферы и рамки для генерации (необязательно)",
-            hint_text="Например: Работа, быт, друзья, транспорт; без редких слов и терминов",
-            multiline=True,
-            min_lines=1,
-            max_lines=3,
-            text_size=13,
-            on_blur=self._on_save_ai,
+            label="Темы и ограничения", hint_text="Работа, быт, друзья",
+            multiline=True, min_lines=2, max_lines=4, text_size=14, on_blur=self._on_save_ai,
         )
-
         self.custom_prompt_input = ft.TextField(
-            label="Личные правила для ИИ (необязательно)",
-            hint_text="Например: Отвечай коротко, избегай канцеляризмов, упор на деловой этикет",
-            multiline=True,
-            min_lines=2,
-            max_lines=4,
-            text_size=13,
-            on_blur=self._on_save_ai,
+            label="Личные правила", hint_text="Коротко и без канцеляризмов",
+            multiline=True, min_lines=2, max_lines=5, text_size=14, on_blur=self._on_save_ai,
         )
 
         self.use_reference_switch = ft.Switch(
@@ -153,6 +102,28 @@ class SettingsView(ft.Column):
             content=ft.Text("", size=13),
         )
 
+        def toggle(label, description, switch):
+            return ft.Row([
+                ft.Column([ft.Text(label, size=14, weight=ft.FontWeight.W_600),
+                           ft.Text(description, size=12, color=ft.Colors.GREY_400)], spacing=3, expand=True),
+                switch,
+            ])
+
+        self.generation_options = ft.Column([
+            ft.Row([self.suggestions_count_dropdown]),
+            ft.Row([self.coach_style_dropdown]),
+            ft.Row([self.sparring_persona_dropdown]),
+            ft.Row([self.gen_complexity_dropdown]),
+            self.gen_topics_input, self.custom_prompt_input,
+            toggle("⭐ Учитывать эталоны", "При оценке твоего ответа", self.use_reference_switch),
+            toggle("Предлагать теги", "Их можно изменить перед отправкой", self.use_tags_switch),
+        ], spacing=18, tight=True, visible=False)
+
+        def toggle_generation(e):
+            self.generation_options.visible = not self.generation_options.visible
+            e.control.icon = ft.Icons.EXPAND_LESS if self.generation_options.visible else ft.Icons.EXPAND_MORE
+            self._page.update()
+
         ai_card = ft.Container(
             padding=16,
             bgcolor=theme.CARD_BG,
@@ -167,57 +138,17 @@ class SettingsView(ft.Column):
                     size=13,
                     color=ft.Colors.GREY_400,
                 ),
-                self.provider_dropdown,
+                ft.Row([self.provider_dropdown]),
                 self.api_key_input,
                 ft.Row([self.model_dropdown]),
-                ft.ExpansionTile(title=ft.Text("Настройки генерации"), controls=[
-                ft.Row([self.suggestions_count_dropdown]),
-                ft.Divider(height=4),
-                ft.Text("🎭 Поведение и стиль ИИ", size=14, weight=ft.FontWeight.BOLD, color=theme.ACCENT_BLUE),
-                ft.Row([self.coach_style_dropdown]),
-                ft.Row([self.sparring_persona_dropdown]),
-                ft.Row([self.gen_complexity_dropdown]),
-                self.gen_topics_input,
-                ft.Text(
-                    "• Манера тренера — определяет, насколько строго ИИ критикует твой ответ.\n"
-                    "• Характер в спарринге — позволяет тренировать случайных людей или конкретный сложный тип.\n"
-                    "• Уровень простоты и фантазии — регулирует понятность слов в заданиях и смелость советов.",
-                    size=12,
-                    color=ft.Colors.GREY_400,
-                ),
-                self.custom_prompt_input,
-                ft.Divider(height=4),
+                ft.OutlinedButton("Настройки генерации", icon=ft.Icons.EXPAND_MORE, on_click=toggle_generation),
+                self.generation_options,
                 ft.Row([
-                    ft.Column([
-                        ft.Text("Опираться на ⭐ эталонные варианты", size=14, weight=ft.FontWeight.W_500),
-                        ft.Text(
-                            "Когда включено — ИИ при оценке сравнивает твой ответ с вариантами, отмеченными звёздочкой ⭐ в базе. "
-                            "Если выключено — ИИ оценивает ответ свободно, без привязки к эталонам.",
-                            size=12,
-                            color=ft.Colors.GREY_400,
-                        ),
-                    ], spacing=3, expand=True),
-                    self.use_reference_switch,
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                ft.Divider(height=4),
-                ft.Row([
-                    ft.Column([
-                        ft.Text("Подставлять теги", size=14, weight=ft.FontWeight.W_500),
-                        ft.Text(
-                            "Подставлять теги карточки при разборе. Перед отправкой выбор можно изменить.",
-                            size=12,
-                            color=ft.Colors.GREY_400,
-                        ),
-                    ], spacing=3, expand=True),
-                    self.use_tags_switch,
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                ]),
-                ft.Row([
-                    ft.FilledButton(content="💾 Сохранить", on_click=self._on_save_ai, expand=True),
-                    ft.OutlinedButton(content="🧪 Проверить", on_click=self._on_test_ai, expand=True),
-                ], spacing=8),
+                    ft.FilledButton("Сохранить", icon=ft.Icons.SAVE_OUTLINED, on_click=self._on_save_ai),
+                    ft.TextButton("Проверить", icon=ft.Icons.CHECK_CIRCLE_OUTLINE, on_click=self._on_test_ai),
+                ], wrap=True, spacing=6, run_spacing=4),
                 self.ai_status_banner,
-            ], spacing=10),
+            ], spacing=16),
         )
 
         # --- Блок уведомлений ---
