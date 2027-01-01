@@ -1,206 +1,190 @@
 import asyncio
-import json
-import os
-import random
-import urllib.error
-import urllib.parse
-import urllib.request
-from typing import Any
+from core.providers import MODELS, Request
 
-HUMOR_TAGS = {
-    "юмор",
-    "шутка",
-    "шутки",
-    "ирония",
-    "самоирония",
-    "сарказм",
-    "подкол",
-    "подколы",
-    "гипербола",
-    "абсурд",
-    "импровизация",
-    "панчлайн",
-    "каламбур",
-    "остроумие",
-}
-
-
-def _is_humor_context(
-    tags: list[str] | None = None,
-    prompt_text: str = "",
-    technique: str = "",
-    coach_style: str = "",
-) -> bool:
-    if coach_style == "humor" or technique:
-        return True
-    if tags:
-        normalized = {t.strip().lstrip("#").lower() for t in tags if t}
-        if normalized & HUMOR_TAGS:
-            return True
-    return False
+DEFAULT_GEMINI_MODEL = MODELS["gemini"][0]
 
 
 class GeminiService:
-    def __init__(self, api_key: str = "", model: str = "gemini-3-flash-preview"):
-        self.api_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
-        self.model = (model or "gemini-3-flash-preview").strip()
-        self.suggestions_count = 3
-        self.use_reference = True
-        self.use_tags = True
-        self.coach_style = "balanced"
-        self.sparring_persona = "random"
-        self.temperature = 0.75
-        self.gen_complexity = "simple"
-        self.gen_topics_hint = ""
-        self.custom_prompt = ""
+    def __init__(
+        self,
+        api_key: str = "",
+        model: str = DEFAULT_GEMINI_MODEL,
+        temperature: float = 0.85,
+        suggestions_count: int = 3,
+        coach_style: str = "balanced",
+        sparring_persona: str = "friendly",
+        gen_complexity: str = "simple",
+        gen_topics_hint: str = "",
+        custom_prompt: str = "",
+        use_reference: bool = True,
+        use_tags: bool = True,
+        provider: str = "gemini",
+    ):
+        self.provider = provider
+        self.last_request = ""
+        self.api_key = (api_key or "").strip()
+        self.model = (model or DEFAULT_GEMINI_MODEL).strip()
+        self.temperature = max(0.0, min(1.5, float(temperature if temperature is not None else 0.85)))
+        self.suggestions_count = max(1, min(6, int(suggestions_count or 3)))
+        self.coach_style = (coach_style or "balanced").strip()
+        self.sparring_persona = (sparring_persona or "friendly").strip()
+        self.gen_complexity = (gen_complexity or "simple").strip()
+        self.gen_topics_hint = (gen_topics_hint or "").strip()
+        self.custom_prompt = (custom_prompt or "").strip()
+        self.use_reference = bool(use_reference)
+        self.use_tags = bool(use_tags)
 
-    def configure(self, settings: dict | None = None, **kwargs):
-        data = dict(settings or {})
-        data.update(kwargs)
-        if "api_key" in data:
-            self.api_key = str(data["api_key"] or "").strip()
-        if data.get("model"):
-            self.model = str(data["model"]).strip()
-        if "suggestions_count" in data:
-            self.suggestions_count = max(1, min(5, int(data["suggestions_count"])))
-        if "use_reference" in data:
-            self.use_reference = bool(data["use_reference"])
-        if "use_tags" in data:
-            self.use_tags = bool(data["use_tags"])
-        if "coach_style" in data:
-            self.coach_style = str(data["coach_style"] or "balanced")
-        if "sparring_persona" in data:
-            self.sparring_persona = str(data["sparring_persona"] or "random")
-        if "temperature" in data:
-            self.temperature = float(data["temperature"])
-        if "gen_complexity" in data:
-            self.gen_complexity = str(data["gen_complexity"] or "simple")
-        if "gen_topics_hint" in data:
-            self.gen_topics_hint = str(data["gen_topics_hint"] or "").strip()
-        if "custom_prompt" in data:
-            self.custom_prompt = str(data["custom_prompt"] or "").strip()
+    def configure(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        suggestions_count: int | None = None,
+        coach_style: str | None = None,
+        sparring_persona: str | None = None,
+        gen_complexity: str | None = None,
+        gen_topics_hint: str | None = None,
+        custom_prompt: str | None = None,
+        use_reference: bool | None = None,
+        use_tags: bool | None = None,
+        provider: str | None = None,
+    ):
+        if provider:
+            self.provider = provider
+        if api_key is not None:
+            self.api_key = api_key.strip()
+        if model is not None and model.strip():
+            self.model = model.strip()
+        if temperature is not None:
+            self.temperature = max(0.0, min(1.5, float(temperature)))
+        if suggestions_count is not None:
+            self.suggestions_count = max(1, min(6, int(suggestions_count)))
+        if coach_style is not None:
+            self.coach_style = coach_style.strip()
+        if sparring_persona is not None:
+            self.sparring_persona = sparring_persona.strip()
+        if gen_complexity is not None:
+            self.gen_complexity = gen_complexity.strip()
+        if gen_topics_hint is not None:
+            self.gen_topics_hint = gen_topics_hint.strip()
+        if custom_prompt is not None:
+            self.custom_prompt = custom_prompt.strip()
+        if use_reference is not None:
+            self.use_reference = bool(use_reference)
+        if use_tags is not None:
+            self.use_tags = bool(use_tags)
 
     @property
     def is_configured(self) -> bool:
         return bool(self.api_key)
 
-    def _build_generation_rules(self) -> str:
-        complexity_map = {
+    def _style_instruction(self) -> str:
+        styles = {
+            "balanced": "Дружелюбный, конструктивный и мотивирующий тренер по коммуникации.",
+            "soft": "Поддерживающий наставник. Сначала отметь сильные стороны, затем предложи одно улучшение.",
+            "strict": "Строгий и требовательный тренер. Оценивай критично, сразу указывай на воду, штампы и неуверенность.",
+            "humor": "Остроумный комедийный тренер и мастер импровизации. Оценивай панчлайн, иронию, эффект неожиданности и предлагай смешные, живые реплики.",
+            "business": "Деловой переговорщик и эксперт по бизнес-этикету. Делай акцент на дипломатичности, статусе, ясности и аргументации.",
+        }
+        return styles.get(self.coach_style, styles["balanced"])
+
+    def _persona_instruction(self) -> str:
+        personas = {
+            "skeptic": "Скептик. Сомневайся и проси убедительные доводы.",
+            "busy": "Спешащий собеседник. Говори коротко и требуй ответа по существу.",
+            "reserved": "Сдержанный человек. Отвечай немногословно, не проявляй инициативу.",
+            "debater": "Спорщик. Возражай и предлагай контраргументы.",
+            "random": "При первом ходе выбери случайный характер и придерживайся его до конца разговора.",
+            "friendly": "Дружелюбный приятель или коллега, который любит лёгкий дружеский стёб без злобы.",
+            "sarcastic": "Саркастичный и язвительный собеседник с острым языком, которого сложно переиграть.",
+            "boss": "Требовательный руководитель или скептичный клиент, проверяющий собеседника на стрессоустойчивость.",
+            "party": "Душа компании на вечеринке или свидании — провоцирует на остроумный флирт, абсурд или самоиронию.",
+        }
+        return personas.get(self.sparring_persona, personas["friendly"])
+
+    def _generation_constraints_block(self) -> str:
+        complexity_rules = {
             "simple": (
-                "УРОВЕНЬ ПРОСТОТЫ И ФАНТАЗИИ — ПРОСТОЙ И БЫТОВОЙ:\n"
-                "- Используй ТОЛЬКО самые частые, повседневные, всем знакомые слова и жизненные ситуации "
-                "(работа, дом, еда, транспорт, друзья, магазин, отдых).\n"
-                "- СТРОГО ЗАПРЕЩЕНЫ редкие слова, научные термины, книжная лексика, абстрактные понятия и вычурные образы."
+                "УРОВЕНЬ СЛОЖНОСТИ СЛОВ: Максимально простые, разговорные, бытовые слова (уровень повседневной речи). "
+                "Категорически избегай редких терминов, книжного пафоса, канцелярита, сложных метафор и узкоспециальной лексики."
             ),
             "balanced": (
-                "УРОВЕНЬ ПРОСТОТЫ И ФАНТАЗИИ — СБАЛАНСИРОВАННЫЙ:\n"
-                "- Используй понятные современные слова и узнаваемые жизненные ситуации с яркими, но естественными образами."
+                "УРОВЕНЬ СЛОЖНОСТИ СЛОВ: Живой, естественный и образный русский язык без заумных терминов и тяжёлых конструкций."
             ),
             "creative": (
-                "УРОВЕНЬ ПРОСТОТЫ И ФАНТАЗИИ — МАКСИМАЛЬНАЯ ФАНТАЗИЯ:\n"
-                "- Допускаются неожиданные контрасты, смелые сравнения и нестандартные ходы, но слова должны оставаться понятными без словаря."
+                "УРОВЕНЬ СЛОЖНОСТИ СЛОВ: Выразительный и богатый словарный запас, допускаются яркие метафоры, ирония и нестандартные образы."
             ),
         }
-        rules = [complexity_map.get(self.gen_complexity, complexity_map["simple"])]
+        complexity = {"medium": "balanced", "rich": "creative"}.get(self.gen_complexity, self.gen_complexity)
+        parts = [complexity_rules.get(complexity, complexity_rules["simple"])]
         if self.gen_topics_hint:
-            rules.append(f"Ориентиры и рамки от пользователя: {self.gen_topics_hint}.")
-        if self.custom_prompt:
-            rules.append(f"Доп. правила пользователя: {self.custom_prompt}.")
-        return "\n".join(rules)
-
-    def _generation_temp(self) -> float:
-        if self.gen_complexity == "simple":
-            return 0.65
-        if self.gen_complexity == "balanced":
-            return 0.8
-        return 0.95
-
-    def _build_endpoint_url(self, model_name: str | None = None) -> str:
-        target_model = (model_name or self.model).strip()
-        safe_model = urllib.parse.quote(target_model, safe="")
-        safe_key = urllib.parse.quote(self.api_key.strip(), safe="")
-        host = "".join(["https://", "generativelanguage.", "googleapis.com"])
-        return f"{host}/v1beta/models/{safe_model}:generateContent?key={safe_key}"
-
-    def _post_json_sync(self, prompt: str, temperature: float | None = None) -> dict[str, Any]:
-        if not self.api_key:
-            raise ValueError("API-ключ Gemini не указан. Добавь его в Настройках.")
-
-        temp = self.temperature if temperature is None else float(temperature)
-        models_to_try = [self.model]
-        if self.model != "gemini-3.1-flash-lite-preview":
-            models_to_try.append("gemini-3.1-flash-lite-preview")
-
-        last_err: Exception | None = None
-        for current_model in models_to_try:
-            url = self._build_endpoint_url(current_model)
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": temp,
-                    "responseMimeType": "application/json",
-                },
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+            parts.append(
+                f"РАМКИ И ОРИЕНТИРЫ ТЕМ ОТ ПОЛЬЗОВАТЕЛЯ (обязательно учитывай при выборе примеров и слов): {self.gen_topics_hint}"
             )
-            try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
-                text = raw["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(text)
-            except urllib.error.HTTPError as e:
-                if e.code == 429:
-                    last_err = RuntimeError(
-                        "Исчерпан бесплатный лимит запросов Gemini (429). Подожди 1 минуту или переключи модель на Flash-Lite в Настройках."
-                    )
-                    continue
-                err_body = e.read().decode("utf-8", errors="ignore")
-                raise RuntimeError(f"Ошибка Gemini API ({e.code}): {err_body[:180]}") from e
-            except Exception as e:
-                raise RuntimeError(f"Сетевая ошибка при обращении к Gemini: {e}") from e
+        if self.custom_prompt:
+            parts.append(f"ЛИЧНЫЕ ПРАВИЛА ПОЛЬЗОВАТЕЛЯ: {self.custom_prompt}")
+        return "\n".join(parts)
 
-        raise last_err or RuntimeError("Не удалось получить ответ от Gemini.")
+    def _is_humor_context(self, tags: list[str] | None = None, is_sparring: bool = False, card_kind: str = "link") -> bool:
+        if is_sparring or card_kind == "association" or self.coach_style == "humor":
+            return True
+        if not tags:
+            return False
+        humor_keywords = {
+            "юмор", "шутка", "шутки", "ирония", "самоирония", "сарказм",
+            "подкол", "гипербола", "абсурд", "импровизация", "панчлайн", "каламбур",
+        }
+        normalized = {t.strip().lstrip("#").lower() for t in tags if t}
+        return bool(normalized & humor_keywords)
+
+    def prepare(self, prompt, schema):
+        return Request(self.provider, self.model, self.api_key, prompt, schema, self.temperature)
+
+    def _post_json_sync(self, prompt, response_schema=None):
+        request = prompt if isinstance(prompt, Request) else self.prepare(prompt, response_schema)
+        self.last_request = request.preview()
+        return request.send()
 
     async def test_connection(self) -> tuple[bool, str]:
-        if not self.api_key:
-            return False, "API-ключ пустой. Вставь ключ Gemini."
+        schema = {
+            "type": "OBJECT",
+            "properties": {"ok": {"type": "BOOLEAN"}, "reply": {"type": "STRING"}},
+            "required": ["ok", "reply"],
+        }
         try:
-            data = await asyncio.to_thread(
+            res = await asyncio.to_thread(
                 self._post_json_sync,
-                'Ответь строго JSON: {"status": "ok"}',
-                0.1,
+                'Ответь строго JSON: {"ok": true, "reply": "Связь с ИИ установлена!"}',
+                schema,
             )
-            if isinstance(data, dict):
-                return True, f"Подключено к {self.model}!"
-            return False, "Неожиданный ответ от сервера Gemini."
-        except Exception as ex:
-            return False, str(ex)
+            return True, str(res.get("reply") or f"Модель {self.model} готова к работе!")
+        except Exception as e:
+            return False, str(e)
 
     async def generate_comedy_technique(self, context_hint: str = "") -> dict[str, str]:
-        ctx = f"Контекст задания: {context_hint}." if context_hint else ""
-        gen_rules = self._build_generation_rules()
-        seed = random.randint(1, 100000)
-        prompt = f"""Придумай ОДИН понятный комедийный или импровизационный приём для ответа в разговоре (seed: {seed}).
-{ctx}
-{gen_rules}
-Это может быть самоирония, гипербола, правило «Да, и...», перевёртыш, буквальное восприятие метафоры, ложный пафос или смена масштаба.
-Дай короткое название приёма (2-4 слова) и 1 простое предложение-подсказку, как его применить прямо сейчас.
-
-Верни строго JSON:
-{{
-  "name": "<название приёма>",
-  "hint": "<короткая понятная инструкция 1 предложение>"
-}}"""
-        data = await asyncio.to_thread(self._post_json_sync, prompt, self._generation_temp())
-        name = str(data.get("name", "")).strip()
-        hint = str(data.get("hint", "")).strip()
-        if not name or not hint:
-            raise RuntimeError("ИИ не вернул описание приёма. Нажми «Повторить».")
-        return {"name": name, "hint": hint}
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "name": {"type": "STRING"},
+                "hint": {"type": "STRING"},
+            },
+            "required": ["name", "hint"],
+        }
+        prompt = (
+            "Ты — тренер по комедийной импровизации и стендапу.\n"
+            f"{self._generation_constraints_block()}\n"
+            "Выбери ОДИН случайный комедийный приём (например: Самоирония, Гипербола, Буквальное восприятие, "
+            "Ложное согласие, Абсурдное сравнение, Перевод стрелок, Эффект обманутого ожидания).\n"
+            f"Контекст раунда (если есть): {context_hint or 'любая бытовая ситуация'}.\n"
+            "Верни JSON с полями:\n"
+            "- name: короткое название приёма (1–3 слова);\n"
+            "- hint: очень простая инструкция в 1 короткое предложение (до 12 слов), как применить этот приём прямо сейчас."
+        )
+        data = await asyncio.to_thread(self._post_json_sync, prompt, schema)
+        return {
+            "name": str(data.get("name", "Самоирония")).strip(),
+            "hint": str(data.get("hint", "Согласись с подколом и преувеличь его до абсурда.")).strip(),
+        }
 
     async def generate_association_pair(
         self,
@@ -208,54 +192,51 @@ class GeminiService:
         with_technique: bool = False,
         exclude_words: list[str] | None = None,
     ) -> dict[str, Any]:
-        rare_starts = {"Ё", "Й", "Ц", "Щ", "Ъ", "Ы", "Ь", "Э", "Ю", "Я"}
-        letters = [chr(code) for code in range(ord("А"), ord("Я") + 1) if chr(code) not in rare_starts]
-        start_letter = random.choice(letters)
-
-        topic_hint = (
-            f"Первое понятие возьми из темы «#{topic}» (желательно на букву «{start_letter}»), а второе подбери из повседневной жизни так, чтобы их было легко и смешно сравнить."
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "word1": {"type": "STRING"},
+                "word2": {"type": "STRING"},
+                "technique_name": {"type": "STRING"},
+                "technique_hint": {"type": "STRING"},
+            },
+            "required": ["word1", "word2", "technique_name", "technique_hint"],
+        }
+        topic_line = (
+            f"Первое понятие возьми из темы «#{topic}», а второе — из совершенно другой бытовой сферы, чтобы получился смешной контраст."
             if topic and topic != "all"
-            else f"Первое понятие должно начинаться на букву «{start_letter}» (жизненная ситуация, роль, место или привычка), а второе подбери из другой сферы жизни так, чтобы между ними была явная скрытая связь."
+            else "Возьми два максимально далёких друг от друга, но простых и знакомых каждому понятия (например: «Понедельник» и «Кактус», «Зарплата» и «Снежинка», «Начальник» и «Чайник»)."
         )
-        banned = [w.strip() for w in (exclude_words or []) if w and w.strip()]
-        banned_rule = (
-            f"\nСТРОГО ЗАПРЕЩЕНО повторять эти слова (они уже выпадали): {', '.join(banned[-24:])}."
-            if banned
-            else ""
-        )
-        tech_field = (
-            ',\n  "technique_name": "<название комедийного приёма>",\n  "technique_hint": "<подсказка 1 предложение как связать слова этим приёмом>"'
+        exclude_line = ""
+        if exclude_words:
+            recent = ", ".join(f"«{w}»" for w in exclude_words[-25:])
+            exclude_line = f"ЗАПРЕЩЕНО использовать слова из этого списка недавних раундов: {recent}.\n"
+
+        tech_line = (
+            "Также подбери 1 случайный приём юмора (Самоирония, Гипербола, Абсурдное сравнение и т.д.) и короткую подсказку."
             if with_technique
-            else ""
+            else "Поля technique_name и technique_hint оставь пустыми строками."
         )
-        gen_rules = self._build_generation_rules()
-        seed = random.randint(1, 1000000)
-        prompt = f"""Придумай пару из ДВУХ простых, понятных понятий (по 1-2 слова каждое) для стендап-разминки по формуле «X — это как Y, только...» (seed: {seed}).
-{topic_hint}
-{gen_rules}{banned_rule}
-
-Главное правило осмысленности:
-- Не бери два случайных предмета без связи.
-- У пары ОБЯЗАТЕЛЬНО должна быть общая точка опоры (общая эмоция, проблема, ожидание, спешка или поведение), чтобы человек за 10 секунд мог придумать меткое жизненное сравнение или шутку.
-- Первое слово — жизненная ситуация или роль, второе — яркий бытовой образ или явление с похожим характером.
-
-Верни строго JSON:
-{{
-  "word1": "<первое понятие>",
-  "word2": "<второе понятие>"{tech_field}
-}}"""
-        temp = max(0.82, self._generation_temp())
-        data = await asyncio.to_thread(self._post_json_sync, prompt, temp)
-        w1 = str(data.get("word1", "")).strip()
-        w2 = str(data.get("word2", "")).strip()
-        if not w1 or not w2:
-            raise RuntimeError("ИИ не сгенерировал пару слов. Нажми «Повторить».")
-        res: dict[str, Any] = {"word1": w1, "word2": w2}
-        if with_technique:
-            t_name = str(data.get("technique_name", "")).strip()
-            t_hint = str(data.get("technique_hint", "")).strip()
-            if t_name and t_hint:
-                res["technique"] = {"name": t_name, "hint": t_hint}
+        prompt = (
+            "Ты — тренер по импровизации и стендап-разминке «Ассоциации».\n"
+            f"{self._generation_constraints_block()}\n"
+            "Придумай пару из 2 простых существительных или словосочетаний для упражнения «Свяжи два слова в шутку».\n"
+            f"{topic_line}\n"
+            f"{exclude_line}"
+            f"{tech_line}\n"
+            "Верни JSON."
+        )
+        data = await asyncio.to_thread(self._post_json_sync, prompt, schema)
+        res: dict[str, Any] = {
+            "word1": str(data.get("word1", "Понедельник")).strip(),
+            "word2": str(data.get("word2", "Кактус")).strip(),
+            "technique": None,
+        }
+        if with_technique and data.get("technique_name"):
+            res["technique"] = {
+                "name": str(data["technique_name"]).strip(),
+                "hint": str(data.get("technique_hint", "")).strip(),
+            }
         return res
 
     async def generate_sparring_prompt(
@@ -264,271 +245,223 @@ class GeminiService:
         with_technique: bool = False,
         previous_dialogue: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
-        persona_map = {
-            "skeptic": "скептик (выражает недоверие, ловит на слове, подкалывает)",
-            "busy": "вечно спешащий человек (отвечает резко, коротко, нетерпеливо)",
-            "reserved": "сдержанный, закрытый собеседник (малоэмоциональный, сухой)",
-            "debater": "любитель поспорить и подвергнуть всё сомнению",
-            "friendly": "открытый дружелюбный собеседник, который ждёт инициативы и шутки",
-            "random": "случайный жизненный собеседник (друг, коллега, бариста, попутчик или знакомый)",
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "prompt": {"type": "STRING"},
+                "context_tag": {"type": "STRING"},
+                "technique_name": {"type": "STRING"},
+                "technique_hint": {"type": "STRING"},
+            },
+            "required": ["prompt", "context_tag", "technique_name", "technique_hint"],
         }
-        persona_desc = persona_map.get(self.sparring_persona, persona_map["random"])
-        topic_hint = (
-            f"Тематика/контекст: #{topic}."
-            if topic and topic != "all"
-            else "Тематика: повседневное общение, работа, друзья, свидания, неловкие ситуации."
-        )
-        tech_field = (
-            ',\n  "technique_name": "<название комедийного приёма для ответа>",\n  "technique_hint": "<подсказка 1 предложение как отбить эту реплику>"'
+        topic_hint = f"Тематика разговора: #{topic}." if topic and topic != "all" else "Тематика: живая бытовая ситуация, работа, дружба или свидание."
+        tech_hint = (
+            "Также подбери 1 комедийный приём и короткую подсказку в 1 предложение, как им отбить эту реплику."
             if with_technique
-            else ""
+            else "Поля technique_name и technique_hint оставь пустыми строками."
         )
-        gen_rules = self._build_generation_rules()
-        seed = random.randint(1, 100000)
-
+        history_block = ""
         if previous_dialogue:
-            history_block = "\n".join(f"{speaker}: {msg}" for speaker, msg in previous_dialogue[-4:])
-            prompt = f"""Ты — остроумный спарринг-партнёр ({persona_desc}) для тренировки импровизации и юмора (seed: {seed}).
-Идёт живой диалог:
-{history_block}
-
-{gen_rules}
-Придумай короткую, живую ответную реплику собеседника (1-2 предложения), которая развивает диалог и подкидывает пользователю новый повод для шутки или контр-ответа. Не закрывай диалог, оставь зацепку.
-
-Верни строго JSON:
-{{
-  "prompt": "<новая реплика собеседника>",
-  "context_tag": "<короткий тег темы одним словом>"{tech_field}
-}}"""
-        else:
-            prompt = f"""Ты — спарринг-партнёр ({persona_desc}) для тренировки остроумия, быстрой реакции и юмора (seed: {seed}).
-Придумай ОДНУ свежую, жизненную провокационную реплику собеседника, лёгкий подкол или неловкую ситуацию (1-2 предложения), на которую нужно быстро и смешно ответить.
-{topic_hint}
-{gen_rules}
-Избегай грубых оскорблений и банальных анекдотов. Реплика должна звучать как живая речь.
-
-Верни строго JSON:
-{{
-  "prompt": "<реплика собеседника или описание неловкой ситуации>",
-  "context_tag": "<короткий тег темы одним словом>"{tech_field}
-}}"""
-
-        data = await asyncio.to_thread(self._post_json_sync, prompt, max(0.8, self._generation_temp()))
-        prompt_val = str(data.get("prompt", "")).strip()
-        if not prompt_val:
-            raise RuntimeError("ИИ не вернул реплику собеседника. Нажми «Повторить».")
-
+            lines = [f"- {speaker}: «{text}»" for speaker, text in previous_dialogue]
+            history_block = (
+                "ИСТОРИЯ ТЕКУЩЕГО ДИАЛОГА (продолжи именно этот разговор, органично реагируя на последнюю реплику игрока):\n"
+                + "\n".join(lines)
+                + "\n"
+            )
+        prompt = (
+            "Ты участвуешь в тренажёре остроумия «ИИ-спарринг».\n"
+            f"Твоя роль собеседника: {self._persona_instruction()}\n"
+            f"{self._generation_constraints_block()}\n"
+            f"{topic_hint}\n"
+            f"{history_block}"
+            "Напиши ОДНУ короткую, живую разговорную реплику, провокацию, подкол или неожиданный вопрос (1–2 предложения) на русском языке, "
+            "на который игроку нужно остроумно ответить с ходу.\n"
+            f"{tech_hint}\n"
+            "В context_tag укажи 1 слово-тег (например: подкол, свидание, офис, самоирония)."
+        )
+        data = await asyncio.to_thread(self._post_json_sync, prompt, schema)
         res: dict[str, Any] = {
-            "prompt": prompt_val,
-            "context_tag": str(data.get("context_tag", "юмор")).strip().lstrip("#").lower() or "юмор",
+            "prompt": str(data.get("prompt", "О, какие люди! Опять спасаешь мир или просто мимо проходил?")).strip(),
+            "context_tag": str(data.get("context_tag", "")).strip().lstrip("#"),
+            "technique": None,
         }
-        if with_technique:
-            t_name = str(data.get("technique_name", "")).strip()
-            t_hint = str(data.get("technique_hint", "")).strip()
-            if t_name and t_hint:
-                res["technique"] = {"name": t_name, "hint": t_hint}
+        if with_technique and data.get("technique_name"):
+            res["technique"] = {
+                "name": str(data["technique_name"]).strip(),
+                "hint": str(data.get("technique_hint", "")).strip(),
+            }
         return res
 
-    async def evaluate_answer(
-        self,
-        prompt_text: str,
-        user_answer: str,
-        reference_answers: list[str] | None = None,
-        mode: str = "sit_to_phr",
-        card_kind: str = "link",
-        tags: list[str] | None = None,
-        technique: str = "",
-        is_sparring: bool = False,
-        build_on_user_answer: bool = False,
-    ) -> dict[str, Any]:
-        refs = [r.strip() for r in (reference_answers or []) if r and r.strip()] if self.use_reference else []
-        refs_block = "\n".join(f"- {r}" for r in refs) if refs else "Нет эталонов."
-        active_tags = [f"#{t.lstrip('#')}" for t in (tags or []) if t] if self.use_tags else []
-        tags_str = ", ".join(active_tags) if active_tags else "без тегов"
-
-        humor_mode = (
-            is_sparring
-            or card_kind == "association"
-            or _is_humor_context(
-                tags=active_tags if self.use_tags else [],
-                prompt_text=prompt_text,
-                technique=technique,
-                coach_style=self.coach_style,
-            )
-        )
-        has_user_answer = bool((user_answer or "").strip())
-        n_sug = self.suggestions_count
-        gen_rules = self._build_generation_rules()
-
-        if card_kind == "association":
-            task_desc = "Разминка ассоциаций: пользователь связывает два понятия в одну короткую шутку или сравнение."
-        elif is_sparring:
-            task_desc = "ИИ-спарринг: пользователь с ходу отвечает на неожиданный подкол или неловкую ситуацию."
+    def prepare_review(self, *, prompt_text, user_answer="", reference_answers=None,
+                       mode="sit_to_phr", card_kind="link", tags=None, technique="",
+                       is_sparring=False, build_on_user_answer=False, context="",
+                       history=(), count=None, **_):
+        """History ends before the current user turn. Never serialize the whole review."""
+        count = count or self.suggestions_count
+        based = build_on_user_answer and bool(user_answer.strip())
+        fields = {"suggested_phrases": {"type": "ARRAY", "items": {"type": "STRING"}}}
+        if based:
+            fields.update(score={"type": "INTEGER"}, verdict={"type": "STRING"}, feedback={"type": "STRING"})
+        schema = {"type": "OBJECT", "properties": fields, "required": list(fields)}
+        if is_sparring:
+            task = "Остроумно ответь собеседнику с учётом всего разговора."
+        elif card_kind == "association":
+            task = "Свяжи слова неожиданным сравнением или шуткой."
+        elif card_kind == "quote" or mode == "phr_to_sit":
+            task = "Подбери вопрос к ответу." if card_kind == "qa" else "Предложи контекст применения фразы."
         elif card_kind == "qa":
-            task_desc = "Пользователь отвечает на реплику или вопрос собеседника."
-        elif card_kind == "quote":
-            task_desc = "Пользователь работает с цитатой/афоризмом."
+            task = "Ответь на вопрос или реплику."
         else:
-            task_desc = (
-                "Пользователь подбирает реплику под ситуацию."
-                if mode == "sit_to_phr"
-                else "Пользователь придумывает ситуацию под заданную фразу."
-            )
-
-        style_map = {
-            "soft": "Тон разбора: максимально поддерживающий и мягкий.",
-            "strict": "Тон разбора: жёсткий переговорщик, требовательный и честный, без воды.",
-            "humor": "Тон разбора: лёгкий, живой и с юмором.",
-            "balanced": "Тон разбора: дружелюбный, конструктивный и по делу.",
-        }
-        coach_tone = style_map.get(self.coach_style, style_map["balanced"])
-        tech_rule = (
-            f"\nОБЯЗАТЕЛЬНОЕ УСЛОВИЕ РАУНДА: пользователь должен был использовать приём «{technique}». "
-            f"Проверь попадание в этот приём и отметь это в feedback."
-            if technique
-            else ""
-        )
-
-        if has_user_answer and build_on_user_answer:
-            sug_origin_rule = (
-                "\nВАЖНО ПО ВАРИАНТАМ (suggested_phrases): опирайся на идею и заход из ответа пользователя — "
-                "докрути, усиль и отшлифуй его мысль в более яркой или точной форме."
-            )
+            task = "Предложи естественную фразу для этого контекста."
+        parts = [self._style_instruction(), self._generation_constraints_block(), task]
+        parts.extend(f"{role}: {value}" for role, value in history)
+        parts.append(f"Задание: {prompt_text}")
+        if tags:
+            parts.append("Теги: " + ", ".join(tags))
+        if context:
+            parts.append("Контекст: " + context)
+        if technique:
+            parts.append("Используй приём: " + technique)
+        if self._is_humor_context(tags, is_sparring, card_kind):
+            parts.append("Используй живой юмор, игру слов, неожиданные повороты без клише.")
+        if based:
+            parts.extend([f"Мой ответ: {user_answer}", "Улучши мой ответ. Дай score от 1 до 10, короткий verdict "
+                          "и feedback из 2–3 предложений. Оцени использование приёма, если он задан."])
+            if self.use_reference and reference_answers:
+                parts.append("Эталоны:\n" + "\n".join(reference_answers[:5]))
         else:
-            sug_origin_rule = (
-                "\nВАЖНО ПО ВАРИАНТАМ (suggested_phrases): придумывай варианты ПОЛНОСТЬЮ С НУЛЯ, "
-                "не опираясь на ответ пользователя и не перефразируя его слова — дай свежие, самостоятельные идеи."
-            )
+            parts.append("Придумай независимые варианты с нуля без оценки.")
+        parts.append(f"Ответь по-русски в JSON. В suggested_phrases дай ровно {count} разных вариантов.")
+        return self.prepare("\n".join(filter(None, parts)), schema)
 
-        if humor_mode:
-            role_instruction = (
-                "Ты — опытный комедийный автор и тренер по импровизации и остроумию.\n"
-                "РЕЖИМ ЮМОРА АКТИВЕН.\n"
-                f"{coach_tone}\n"
-                f"{gen_rules}\n"
-                "Правила:\n"
-                "1. НЕ снижай оценку за абсурд, преувеличение, нелогичность или сарказм — в юморе это плюс.\n"
-                "2. Оценивай неожиданность поворота (панчлайн), образность, самоиронию и лёгкость подачи.\n"
-                "3. Если пользователь не успел ответить (пустой ответ), поставь score = 0, поддержи в feedback и сразу дай крутые добивки.\n"
-                f"4. В поле suggested_phrases ВСЕГДА предложи ровно {n_sug} яркие, готовые к использованию добивки "
-                "в разных комедийных приёмах. Пиши только сами реплики без пояснений в скобках."
-                f"{tech_rule}{sug_origin_rule}"
-            )
-            temp = max(0.8, self._generation_temp())
-        else:
-            role_instruction = (
-                "Ты — тренер по живой разговорной речи и коммуникации.\n"
-                f"{coach_tone}\n"
-                f"{gen_rules}\n"
-                "Правила:\n"
-                "1. Оцени естественность, точность попадания в контекст и выразительность ответа.\n"
-                "2. Если ответ пустой, поставь score = 0 и предложи естественные варианты ответа.\n"
-                f"3. В поле suggested_phrases предложи ровно {n_sug} живых варианта ответа без пояснений."
-                f"{tech_rule}{sug_origin_rule}"
-            )
-            temp = self._generation_temp()
-
-        user_ans_display = user_answer.strip() if has_user_answer else "[Пользователь не успел ввести ответ]"
-
-        prompt = f"""{role_instruction}
-
-Тип задания: {task_desc}
-Теги карточки: {tags_str}
-Задание: {prompt_text}
-Ответ пользователя: {user_ans_display}
-Эталоны из базы пользователя:
-{refs_block}
-
-Верни строго JSON:
-{{
-  "score": <целое число от 0 до 10, где 0 если ответ пустой>,
-  "verdict": "<короткий вердикт 3-6 слов>",
-  "feedback": "<1-2 конкретных предложения разбора: что сработало и как усилить>",
-  "suggested_phrases": ["<вариант 1>", "<вариант 2>"]
-}}"""
-
-        data = await asyncio.to_thread(self._post_json_sync, prompt, temp)
-        raw_score = int(data.get("score", 7 if has_user_answer else 0))
-        score = 0 if not has_user_answer else max(1, min(10, raw_score))
-        verdict = str(data.get("verdict", "Хорошая попытка" if has_user_answer else "Время вышло — держи варианты")).strip()
-        feedback = str(data.get("feedback", "")).strip()
-        suggestions = [
-            str(s).strip()
-            for s in data.get("suggested_phrases", [])
-            if str(s).strip()
-        ][:n_sug]
-
-        return {
-            "score": score,
-            "verdict": verdict,
-            "feedback": feedback,
-            "suggested_phrases": suggestions,
-            "humor_mode": humor_mode,
-        }
-
-    async def generate_cards(
-        self,
-        topic: str,
-        count: int = 5,
-        card_kind: str = "link",
-        tags: list[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        count = max(1, min(15, int(count)))
-        humor_mode = _is_humor_context(
-            tags=tags,
-            prompt_text=topic,
-            coach_style=self.coach_style,
-        )
-        style_hint = (
-            "Используй приёмы комедии: самоиронию, гиперболу, неожиданный перевёртыш и лёгкий абсурд. "
-            "Избегай банальных анекдотов и шаблонных фраз."
-            if humor_mode
-            else "Фразы должны звучать как живая современная разговорная речь без канцелярита."
-        )
-        gen_rules = self._build_generation_rules()
-
-        prompt = f"""Сгенерируй {count} карточек для тренажёра разговорной речи.
-Тема/запрос: {topic}
-Тип карточек: {card_kind} ("link" — ситуация и фраза; "qa" — реплика/вопрос собеседника и ответ; "quote" — меткая цитата/афоризм, поле situation оставь пустым "").
-{style_hint}
-{gen_rules}
-
-Верни строго JSON:
-{{
-  "cards": [
-    {{
-      "situation": "<ситуация или реплика собеседника (пусто для quote)>",
-      "phrase": "<ответная реплика или цитата>",
-      "tags": ["<тег1>", "<тег2>"]
-    }}
-  ]
-}}"""
-
-        data = await asyncio.to_thread(
-            self._post_json_sync,
-            prompt,
-            max(0.8, self._generation_temp()) if humor_mode else self._generation_temp(),
-        )
-        result = []
-        for item in data.get("cards", []):
-            phrase = str(item.get("phrase", "")).strip()
-            situation = "" if card_kind == "quote" else str(item.get("situation", "")).strip()
-            if not phrase:
-                continue
-            if card_kind != "quote" and not situation:
-                continue
-            raw_tags = [str(t).strip().lstrip("#").lower() for t in item.get("tags", []) if str(t).strip()]
-            if humor_mode and "юмор" not in raw_tags:
-                raw_tags.insert(0, "юмор")
-            result.append(
-                {
-                    "kind": card_kind,
-                    "situation": situation,
-                    "phrase": phrase,
-                    "tags": raw_tags[:5],
-                }
-            )
+    async def evaluate_answer(self, prompt_text, user_answer, reference_answers=None,
+                              mode="sit_to_phr", card_kind="link", tags=None, technique="",
+                              is_sparring=False, build_on_user_answer=False, **options):
+        request = self.prepare_review(prompt_text=prompt_text, user_answer=user_answer,
+                                      reference_answers=reference_answers, mode=mode,
+                                      card_kind=card_kind, tags=tags, technique=technique,
+                                      is_sparring=is_sparring, build_on_user_answer=build_on_user_answer,
+                                      **options)
+        result = await asyncio.to_thread(self._post_json_sync, request)
+        result["humor_mode"] = self._is_humor_context(tags, is_sparring, card_kind)
         return result
 
+    async def generate_cards(self, topic: str, count: int = 5, card_kind: str = "link") -> list[dict[str, Any]]:
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "cards": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "situation": {"type": "STRING"},
+                            "phrase": {"type": "STRING"},
+                            "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                        },
+                        "required": ["situation", "phrase", "tags"],
+                    },
+                }
+            },
+            "required": ["cards"],
+        }
 
-GeminiAIService = GeminiService
+        if card_kind == "qa":
+            kind_instruction = (
+                f"Сгенерируй ровно {count} реалистичных карточек формата «Вопрос / Реплика -> Остроумный или точный ответ» по теме «{topic}».\n"
+                "В поле situation запиши сам вопрос или провокационную реплику собеседника, в phrase — сильный разговорный ответ."
+            )
+        elif card_kind == "quote":
+            kind_instruction = (
+                f"Сгенерируй ровно {count} ярких, метких и простых для запоминания цитат, афоризмов или крылатых мыслей по теме/автору «{topic}».\n"
+                "Поле situation оставь пустой строкой \"\", а в phrase запиши саму цитату (при необходимости с указанием автора в конце через тире)."
+            )
+        else:
+            kind_instruction = (
+                f"Сгенерируй ровно {count} практичных карточек формата «Жизненная ситуация -> Сильная разговорная фраза» по теме «{topic}».\n"
+                "Фразы должны звучать как живая устная речь, а не как канцелярит или учебник."
+            )
+
+        prompt = (
+            f"Ты — эксперт по коммуникации, находчивости и юмору. Роль: {self._style_instruction()}\n"
+            f"{self._generation_constraints_block()}\n"
+            f"{kind_instruction}\n"
+            "Для каждой карточки добавь 1–2 коротких тега на русском языке без символа # (например: ['юмор', 'работа'])."
+        )
+
+        data = await asyncio.to_thread(self._post_json_sync, prompt, schema)
+        result: list[dict[str, Any]] = []
+        for item in data.get("cards", []):
+            sit = "" if card_kind == "quote" else str(item.get("situation", "")).strip()
+            phr = str(item.get("phrase", "")).strip()
+            tags = [str(t).strip().lstrip("#").lower() for t in item.get("tags", []) if str(t).strip()]
+            if card_kind == "quote" and phr:
+                result.append({"situation": "", "phrase": phr, "tags": tags[:2], "kind": "quote"})
+            elif card_kind != "quote" and sit and phr:
+                result.append({"situation": sit, "phrase": phr, "tags": tags[:2], "kind": card_kind})
+        return result
+
+    async def generate_variants_for_card(
+        self,
+        situation: str,
+        phrase: str = "",
+        card_kind: str = "link",
+        existing_variants: list[str] | None = None,
+        count: int = 4,
+    ) -> list[str]:
+        """Генерирует новые варианты ответов (или ситуаций для цитаты) для конкретной карточки из Базы."""
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "variants": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                }
+            },
+            "required": ["variants"],
+        }
+
+        existing_block = ""
+        clean_existing = [v.strip() for v in (existing_variants or []) if v and v.strip()]
+        if clean_existing:
+            listed = "\n".join(f"- {v}" for v in clean_existing[:15])
+            existing_block = (
+                "\nУЖЕ ЕСТЬ В БАЗЕ ПОЛЬЗОВАТЕЛЯ (категорически НЕ повторяй их и не перефразируй близко к тексту, "
+                "учитывай их как ориентир по теме и тону):\n"
+                f"{listed}\n"
+            )
+
+        if card_kind == "quote":
+            task_block = (
+                f"Дана цитата: «{phrase}».\n"
+                f"Придумай ровно {count} конкретных, живых жизненных ситуаций или поводов (по 1 короткому предложению), "
+                "в которых эту цитату уместно и красиво ввернуть в разговоре."
+            )
+        elif card_kind == "qa":
+            task_block = (
+                f"Дан вопрос / реплика собеседника: «{situation}».\n"
+                f"Придумай ровно {count} новых, сильных и живых разговорных ответов на этот вопрос."
+            )
+        else:
+            task_block = (
+                f"Дана жизненная ситуация: «{situation}».\n"
+                f"Придумай ровно {count} новых, ярких и естественных разговорных фраз, которые можно сказать в этой ситуации."
+            )
+
+        prompt = (
+            f"Ты — тренер по коммуникации, находчивости и юмору. Роль: {self._style_instruction()}\n"
+            f"{self._generation_constraints_block()}\n"
+            f"{task_block}\n"
+            f"{existing_block}"
+            "Отвечай строго на русском языке в формате JSON со списком variants."
+        )
+
+        data = await asyncio.to_thread(self._post_json_sync, prompt, schema)
+        existing_lower = {v.lower() for v in clean_existing}
+        out: list[str] = []
+        for raw_item in data.get("variants", []):
+            txt = str(raw_item).strip()
+            if txt and txt.lower() not in existing_lower and txt not in out:
+                out.append(txt)
+        return out

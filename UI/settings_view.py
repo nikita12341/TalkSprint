@@ -1,6 +1,7 @@
 import flet as ft
 from Storage.repository import LinkRepository
 from core.notification_service import NotificationService
+from core.providers import MODELS
 from core.ai_service import GeminiService
 from UI import theme
 from UI.guide_dialog import build_user_guide_dialog
@@ -40,25 +41,19 @@ class SettingsView(ft.Column):
 
         # --- Блок Google Gemini ИИ ---
         self.api_key_input = ft.TextField(
-            label="Бесплатный API-ключ Gemini",
-            hint_text="AIzaSy...",
+            label="API-ключ провайдера",
+            hint_text="Вставьте ключ выбранного сервиса",
             password=True,
             can_reveal_password=True,
             dense=True,
             on_blur=self._on_save_ai,
         )
 
-        self.model_dropdown = ft.Dropdown(
-            label="Модель Gemini",
-            value="gemini-3-flash-preview",
-            dense=True,
-            expand=True,
-            on_select=self._on_save_ai,
-            options=[
-                ft.dropdown.Option(key="gemini-3-flash-preview", text="Gemini 3 Flash (быстрая и умная)"),
-                ft.dropdown.Option(key="gemini-3.1-flash-lite-preview", text="Gemini 3.1 Flash-Lite (макс. лимит)"),
-            ],
-        )
+        self.provider = "gemini"
+        self.provider_dropdown = ft.Dropdown(label="Провайдер ИИ", value=self.provider,
+            options=[ft.dropdown.Option("gemini", "Google Gemini"), ft.dropdown.Option("groq", "Groq")],
+            on_select=self._change_provider)
+        self.model_dropdown = ft.Dropdown(label="Модель", dense=True, expand=True, on_select=self._on_save_ai)
 
         self.suggestions_count_dropdown = ft.Dropdown(
             label="Вариантов-советов при оценке",
@@ -165,15 +160,17 @@ class SettingsView(ft.Column):
             content=ft.Column([
                 ft.Row([
                     ft.Icon(ft.Icons.AUTO_AWESOME, color=theme.ACCENT_CYAN),
-                    ft.Text("ИИ-тренер (Gemini Free)", size=16, weight=ft.FontWeight.BOLD, expand=True),
+                    ft.Text("ИИ-тренер", size=16, weight=ft.FontWeight.BOLD, expand=True),
                 ]),
                 ft.Text(
                     "Тонкая настройка разбора ответов, характера собеседника в спарринге и генерации заданий.",
                     size=13,
                     color=ft.Colors.GREY_400,
                 ),
+                self.provider_dropdown,
                 self.api_key_input,
                 ft.Row([self.model_dropdown]),
+                ft.ExpansionTile(title=ft.Text("Настройки генерации"), controls=[
                 ft.Row([self.suggestions_count_dropdown]),
                 ft.Divider(height=4),
                 ft.Text("🎭 Поведение и стиль ИИ", size=14, weight=ft.FontWeight.BOLD, color=theme.ACCENT_BLUE),
@@ -205,16 +202,16 @@ class SettingsView(ft.Column):
                 ft.Divider(height=4),
                 ft.Row([
                     ft.Column([
-                        ft.Text("Учитывать выбранную #тему из тренажёра", size=14, weight=ft.FontWeight.W_500),
+                        ft.Text("Подставлять теги", size=14, weight=ft.FontWeight.W_500),
                         ft.Text(
-                            "Когда включено — если во вкладке «Тренажер» выбрана конкретная тема/книга (например, #переговоры или #юмор), "
-                            "ИИ оценивает ответ и даёт советы строго в этом стиле. Если выключено — выбранный фильтр не влияет на оценку ИИ.",
+                            "Подставлять теги карточки при разборе. Перед отправкой выбор можно изменить.",
                             size=12,
                             color=ft.Colors.GREY_400,
                         ),
                     ], spacing=3, expand=True),
                     self.use_tags_switch,
                 ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ]),
                 ft.Row([
                     ft.FilledButton(content="💾 Сохранить", on_click=self._on_save_ai, expand=True),
                     ft.OutlinedButton(content="🧪 Проверить", on_click=self._on_test_ai, expand=True),
@@ -241,6 +238,7 @@ class SettingsView(ft.Column):
             value="24",
             expand=True,
             options=[
+                ft.dropdown.Option(key="test", text="Через 1 минуту (тест)"),
                 ft.dropdown.Option(key="4", text="Каждые 4 часа"),
                 ft.dropdown.Option(key="8", text="Каждые 8 часов"),
                 ft.dropdown.Option(key="12", text="Каждые 12 часов"),
@@ -325,7 +323,7 @@ class SettingsView(ft.Column):
                     ft.Text("Резервное копирование базы", size=16, weight=ft.FontWeight.BOLD, expand=True),
                 ]),
                 ft.Text(
-                    "Сохрани все фразы, теги и прогресс в буфер обмена перед переустановкой APK или переходом на другой телефон.",
+                    "Экспорт в буфер обмена включает базу, прогресс и отложенные ответы с историей диалогов. API-ключи в копию не входят.",
                     size=13,
                     color=ft.Colors.GREY_400,
                 ),
@@ -357,7 +355,34 @@ class SettingsView(ft.Column):
         self._page.show_dialog(dlg)
 
     async def _on_open_perm_settings(self, e):
-        await self.notifier.open_exact_alarm_settings()
+        try:
+            await self.notifier.open_settings(self.open_perm_btn.data == "EXACT_ALARM_DENIED")
+        except Exception:
+            self._set_status("Открой системные настройки → Приложения → TalkSprint → Уведомления.", theme.ACCENT_AMBER)
+            self._page.update()
+
+    async def on_resume(self, e):
+        if self.open_perm_btn.visible and e.state == ft.AppLifecycleState.RESUME:
+            if self.open_perm_btn.data == "EXACT_ALARM_DENIED":
+                allowed = await self.notifier.notifications.can_schedule_exact_alarms()
+            else:
+                allowed = await self.notifier.notifications.are_notifications_enabled()
+            if allowed:
+                await self._on_settings_change(None)
+
+    def _select_provider(self, provider, model, key):
+        self.provider = self.provider_dropdown.value = provider
+        self.model_dropdown.options = [ft.dropdown.Option(m, m) for m in dict.fromkeys([*MODELS[provider], model])]
+        self.model_dropdown.value = model
+        self.api_key_input.value = key
+
+    async def _change_provider(self, e):
+        provider = e.control.value
+        await self.repo.save_ai_settings(self._collect_ai_dict())
+        model = await self.repo.prefs.get(provider + "_model") or MODELS[provider][0]
+        key = await self.repo.prefs.get(provider + "_api_key") or ""
+        self._select_provider(provider, model, key)
+        await self._on_save_ai()
 
     @staticmethod
     def _complexity_to_temp(complexity: str) -> float:
@@ -371,7 +396,8 @@ class SettingsView(ft.Column):
         complexity = self.gen_complexity_dropdown.value or "simple"
         return {
             "api_key": (self.api_key_input.value or "").strip(),
-            "model": self.model_dropdown.value or "gemini-3-flash-preview",
+            "model": self.model_dropdown.value or MODELS[self.provider][0],
+            "provider": self.provider,
             "suggestions_count": int(self.suggestions_count_dropdown.value or 3),
             "use_reference": bool(self.use_reference_switch.value),
             "use_tags": bool(self.use_tags_switch.value),
@@ -386,6 +412,7 @@ class SettingsView(ft.Column):
     def _apply_ai_to_service(self, cfg: dict):
         complexity = cfg.get("gen_complexity", "simple")
         self.ai.configure(
+            provider=cfg["provider"],
             api_key=cfg["api_key"],
             model=cfg["model"],
             suggestions_count=cfg["suggestions_count"],
@@ -405,9 +432,10 @@ class SettingsView(ft.Column):
         self.ai_status_banner.visible = True
 
     def _set_status(self, text: str, color: str):
+        self.open_perm_btn.data = text
         show_perm_btn = False
         if text == "PERMISSION_DENIED":
-            text = "⚠️ Android заблокировал уведомления. Нажми кнопку ниже и включи «Уведомления»."
+            text = "⚠️ Система заблокировала уведомления. Нажми кнопку ниже и включи «Уведомления»."
             show_perm_btn = True
         elif text == "EXACT_ALARM_DENIED":
             text = "⚠️ Нужен доступ к будильникам. Нажми кнопку ниже → «Будильники и напоминания» → Вкл."
@@ -424,17 +452,6 @@ class SettingsView(ft.Column):
         self.backup_status_banner.visible = True
 
     async def _on_save_ai(self, e=None):
-        if e is not None and getattr(e, "data", None) is not None:
-            ctrl = getattr(e, "control", None)
-            if ctrl in (
-                self.model_dropdown,
-                self.suggestions_count_dropdown,
-                self.coach_style_dropdown,
-                self.sparring_persona_dropdown,
-                self.gen_complexity_dropdown,
-            ):
-                ctrl.value = str(e.data)
-
         cfg = self._collect_ai_dict()
         await self.repo.save_ai_settings(cfg)
         self._apply_ai_to_service(cfg)
@@ -448,12 +465,19 @@ class SettingsView(ft.Column):
         self._page.update()
 
     async def _on_test_ai(self, e):
+        if e.control.disabled:
+            return
+        e.control.disabled = True
         cfg = self._collect_ai_dict()
         self._apply_ai_to_service(cfg)
-        self._set_ai_status("⏳ Проверяю подключение к Gemini...", theme.ACCENT_AMBER)
+        self._set_ai_status("⏳ Проверяю подключение к ИИ...", theme.ACCENT_AMBER)
         self._page.update()
 
         ok, msg = await self.ai.test_connection()
+        e.control.disabled = False
+        if self._collect_ai_dict() != cfg:
+            self._page.update()
+            return
         if ok:
             await self.repo.save_ai_settings(cfg)
             self._set_ai_status(f"✅ {msg}", theme.ACCENT_GREEN)
@@ -534,8 +558,7 @@ class SettingsView(ft.Column):
 
     async def load_and_apply(self):
         cfg = await self.repo.get_ai_settings()
-        self.api_key_input.value = cfg["api_key"]
-        self.model_dropdown.value = cfg["model"]
+        self._select_provider(cfg["provider"], cfg["model"], cfg["api_key"])
         self.suggestions_count_dropdown.value = str(cfg["suggestions_count"])
         self.use_reference_switch.value = cfg["use_reference"]
         self.use_tags_switch.value = cfg["use_tags"]
@@ -551,29 +574,38 @@ class SettingsView(ft.Column):
         self.with_phrase_switch.value = with_phrase
         self.with_phrase_switch.disabled = not enabled
         self.frequency_dropdown.value = str(hours)
-        self.frequency_dropdown.disabled = not enabled
+        self.frequency_dropdown.disabled = False
 
         if enabled:
             ok, err = await self.notifier.enable_daily_reminder(
                 self.repo.get_all(),
                 hours_delay=hours,
-                with_phrase=with_phrase,
+                with_phrase=with_phrase, ensure_only=await self.repo.prefs.get("periodic_v1") == "true",
             )
-            if not ok and err:
+            if ok:
+                await self.repo.prefs.set("periodic_v1", "true")
+            if err:
                 self._set_status(err, theme.ACCENT_AMBER)
         else:
             await self.notifier.disable_reminders()
 
     async def _on_settings_change(self, e):
-        if e is not None and getattr(e, "control", None) is self.frequency_dropdown and getattr(e, "data", None) is not None:
-            self.frequency_dropdown.value = str(e.data)
-
         enabled = bool(self.enabled_switch.value)
         with_phrase = bool(self.with_phrase_switch.value)
+        if self.frequency_dropdown.value == "test":
+            _, hours, _ = await self.repo.get_notification_settings()
+            self.frequency_dropdown.value = str(hours)
+            ok, err = await self.notifier.test_in_minute(self.repo.get_all(), with_phrase)
+            self._set_status("Тест через минуту. ОС может задержать доставку." if ok else err,
+                             theme.ACCENT_GREEN if ok else theme.ACCENT_RED)
+            self._page.update()
+            return
         hours = int(self.frequency_dropdown.value or 24)
+        if e is not None and e.control is self.frequency_dropdown:
+            enabled = self.enabled_switch.value = True
 
         self.with_phrase_switch.disabled = not enabled
-        self.frequency_dropdown.disabled = not enabled
+        self.frequency_dropdown.disabled = False
 
         await self.repo.save_notification_settings(enabled, hours, with_phrase)
 
@@ -584,8 +616,9 @@ class SettingsView(ft.Column):
                 with_phrase=with_phrase,
             )
             if ok:
+                await self.repo.prefs.set("periodic_v1", "true")
                 mode_label = "с карточкой из базы" if with_phrase else "обычное"
-                self._set_status(f"✅ Запланировано ({mode_label}, через {hours} ч).", theme.ACCENT_GREEN)
+                self._set_status(err or f"✅ Запланировано ({mode_label}, через {hours} ч).", theme.ACCENT_GREEN)
             else:
                 self._set_status(err, theme.ACCENT_RED)
         else:

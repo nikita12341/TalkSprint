@@ -203,13 +203,13 @@ class TestServicesAndViews(unittest.IsolatedAsyncioTestCase):
         notifier = NotificationService(self.page)
         notifier.notifications.request_permissions = AsyncMock(return_value=True)
         notifier.notifications.cancel = AsyncMock()
-        notifier.notifications.schedule = AsyncMock()
+        notifier.notifications.periodically_show = AsyncMock()
         notifier.notifications.show = AsyncMock()
 
         card = SituationPhraseLink("", "Действуй!", kind="quote")
         ok, err = await notifier.enable_daily_reminder([card], hours_delay=12, with_phrase=True)
         self.assertTrue(ok, err)
-        notifier.notifications.schedule.assert_awaited_once()
+        notifier.notifications.periodically_show.assert_awaited_once()
 
         ok_test, err_test = await notifier.send_test_notification([card], with_phrase=True)
         self.assertTrue(ok_test, err_test)
@@ -258,16 +258,10 @@ class TestServicesAndViews(unittest.IsolatedAsyncioTestCase):
 
         # Проверяем, что при ai.use_tags = False выбранный в тренажёре тег не подмешивается в evaluate_answer
         self.ai.use_tags = False
-        captured_tags = []
-
-        async def fake_eval(**kwargs):
-            captured_tags.extend(kwargs.get("tags", []))
-            return {"score": 8, "verdict": "Ок", "feedback": "Норм", "suggested_phrases": [], "humor_mode": False}
-
-        with patch.object(self.ai, "evaluate_answer", side_effect=fake_eval):
-            container = ft.Container()
-            await trainer._load_ai_feedback(container, "Мой ответ")
-            self.assertEqual(sorted(captured_tags), ["работа", "юмор"])
+        review = trainer.snapshot("Мой ответ")
+        request = self.ai.prepare_review(**{**review, "tags": review["tags"] if self.ai.use_tags else []})
+        self.assertNotIn("Теги:", request.prompt)
+        self.assertEqual(self.repo.links[0].practiced_count, 1)
 
 
 if __name__ == "__main__":

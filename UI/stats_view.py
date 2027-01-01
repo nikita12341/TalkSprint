@@ -183,7 +183,7 @@ class StatsView(ft.Column):
         self.today_text.value = f"{act['today_count']} шт."
         self.best_score_text.value = str(act["best_score"])
 
-        all_links = self.repo.get_all()
+        all_links = [x for x in self.repo.get_all() if not x.is_draft]
         total = len(all_links)
 
         if total == 0:

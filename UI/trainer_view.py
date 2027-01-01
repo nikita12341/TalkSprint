@@ -1,4 +1,6 @@
 import asyncio
+from uuid import uuid4
+from UI.review_dialog import review_dialog, save_dialog, show_request
 import flet as ft
 
 from core.ai_service import GeminiService
@@ -33,10 +35,10 @@ class TrainerView(ft.Column):
         # Режимы тренировки: "base" | "sparring" | "association"
         self.practice_mode = "base"
         self.use_random_technique = False
-        self.build_on_user_answer = False
+        self.generation = 0
         self.current_technique: dict[str, str] | None = None
         self.sparring_prompt: str = ""
-        self.sparring_tag: str = "юмор"
+        self.sparring_tag = ""
         self.sparring_dialogue: list[tuple[str, str]] = []
         self.association_pair: tuple[str, str] | None = None
         self.used_association_words: list[str] = []
@@ -79,6 +81,7 @@ class TrainerView(ft.Column):
         return "▶ Новый раунд"
 
     def _reset_round_ui(self):
+        self.generation += 1
         self._cancel_timer()
         self.running = False
         self.sparring_dialogue.clear()
@@ -99,9 +102,12 @@ class TrainerView(ft.Column):
         self.skip_btn.visible = False
         self.skip_btn.disabled = False
 
-    async def start_round(self):
+    async def start_round(self, continue_dialogue=False):
+        if self.primary_btn.disabled or self.running:
+            return
+        self.generation += 1
         if self.practice_mode == "sparring":
-            await self._start_sparring_round(continue_dialogue=False)
+            await self._start_sparring_round(continue_dialogue=continue_dialogue)
         elif self.practice_mode == "association":
             await self._start_association_round()
         else:
@@ -219,7 +225,7 @@ class TrainerView(ft.Column):
         self.retry_start_btn = ft.FilledTonalButton(
             content="🔄 Повторить запрос",
             visible=False,
-            on_click=lambda _: self._page.run_task(self.start_round),
+            on_click=lambda _: self._page.run_task(self.start_round, bool(self.sparring_dialogue)),
         )
 
         self.tech_title_lbl = ft.Text("", size=13, weight=ft.FontWeight.BOLD, color=theme.ACCENT_AMBER)
@@ -291,6 +297,7 @@ class TrainerView(ft.Column):
             self.stage_card,
             actions_row,
             self.review_container,
+            ft.TextButton("Последний запрос к ИИ", on_click=lambda _: show_request(self._page, self.ai.last_request)),
         ]
 
     def _show_snack(self, message: str):
@@ -320,6 +327,7 @@ class TrainerView(ft.Column):
         parts = [mode_map.get(self.practice_mode, "База")]
         if self.practice_mode == "base":
             parts.append(kind_map.get(self.engine.kind_filter, "Все типы"))
+            parts.append({"both": "В оба направления", "sit_to_phr": "Прямое", "phr_to_sit": "Обратное"}[self.engine.direction])
             if self.engine.status_filter != "all":
                 parts.append(status_map.get(self.engine.status_filter, ""))
         if self.engine.selected_tag and self.engine.selected_tag != "all":
@@ -342,7 +350,7 @@ class TrainerView(ft.Column):
         state = {
             "mode": self.practice_mode,
             "kind": self.engine.kind_filter,
-            "dir": self.engine.mode,
+            "dir": self.engine.direction,
             "status": self.engine.status_filter,
             "tag": default_tag,
             "tech": self.use_random_technique,
@@ -373,12 +381,13 @@ class TrainerView(ft.Column):
         )
 
         dir_dd = ft.Dropdown(
-            label="Направление (для связок)",
+            label="Направление",
             value="phr_to_sit" if state["kind"] == "quote" else state["dir"],
             disabled=(state["kind"] == "quote"),
             options=[
-                ft.dropdown.Option("sit_to_phr", "Ситуация → Фраза"),
-                ft.dropdown.Option("phr_to_sit", "Фраза → Ситуация"),
+                ft.dropdown.Option("both", "В оба направления"),
+                ft.dropdown.Option("sit_to_phr", "Контекст → Фраза"),
+                ft.dropdown.Option("phr_to_sit", "Фраза → Контекст"),
             ],
         )
 
@@ -388,7 +397,7 @@ class TrainerView(ft.Column):
                 dir_dd.disabled = True
             else:
                 dir_dd.disabled = False
-            self._page.update()
+            describe(ev)
 
         kind_dd.on_select = on_kind_dd_change
 
@@ -479,7 +488,29 @@ class TrainerView(ft.Column):
             ],
         )
 
+        hint = ft.Text(size=12, color=theme.ACCENT_CYAN)
+        def describe(ev=None):
+            base = mode_dd.value == "base"
+            kind_dd.visible = dir_dd.visible = status_dd.visible = base
+            hint.value = {
+                "base": "Оба направления выбираются случайно. Цитаты — только в обратном. Новые — до первого завершения.",
+                "sparring": "Отвечай собеседнику. «Продолжить» передаёт всю историю текущего диалога.",
+                "association": "Объедини два слова неожиданным сравнением или шуткой.",
+            }[mode_dd.value]
+            if kind_dd.value == "qa":
+                dir_dd.options[1].text = "Вопрос → Ответ"
+                dir_dd.options[2].text = "Ответ → Вопрос"
+            else:
+                dir_dd.options[1].text = "Контекст → Фраза"
+                dir_dd.options[2].text = "Фраза → Контекст"
+            if ev:
+                self._page.update()
+        mode_dd.on_select = describe
+        describe()
+
         async def apply_settings(ev):
+            if self.running or self.primary_btn.disabled:
+                self._reset_round_ui()
             selected_kind = kind_dd.value or "all"
             selected_dir = "phr_to_sit" if selected_kind == "quote" else (dir_dd.value or "sit_to_phr")
 
@@ -504,6 +535,7 @@ class TrainerView(ft.Column):
                 scroll=ft.ScrollMode.AUTO,
                 controls=[
                     mode_dd,
+                    hint,
                     kind_dd,
                     dir_dd,
                     status_dd,
@@ -534,7 +566,7 @@ class TrainerView(ft.Column):
             return
         self._cancel_timer()
         self.running = False
-        await self.start_round()
+        await self.start_round(continue_dialogue=self.practice_mode == "sparring")
 
     def _on_stop_click(self, e):
         self._reset_round_ui()
@@ -584,10 +616,12 @@ class TrainerView(ft.Column):
             self.timer_label.color = ft.Colors.GREY_400
 
         self._page.update()
-        try:
-            self._page.run_task(self.answer_input.focus)
-        except Exception:
-            pass
+        if self.answer_input.parent is not None:
+            self._page.run_task(self._focus_answer, self.generation)
+
+    async def _focus_answer(self, generation):
+        if generation == self.generation and self.running and self.answer_input.parent is not None:
+            await self.answer_input.focus()
 
     async def _timer_loop(self):
         try:
@@ -605,6 +639,7 @@ class TrainerView(ft.Column):
                 self._page.update()
 
             if self.running:
+                self.timer_task = None
                 await self._finish_round(timed_out=True)
         except asyncio.CancelledError:
             pass
@@ -628,7 +663,7 @@ class TrainerView(ft.Column):
         if self.use_random_technique:
             if not self.ai.is_configured:
                 self._reset_round_ui()
-                self._show_snack("⚠️ Для генерации приёмов юмора укажи ключ Gemini API в Настройках.")
+                self._show_snack("⚠️ Для генерации приёмов юмора укажи ключ API в Настройках.")
                 self._page.update()
                 return
 
@@ -642,10 +677,15 @@ class TrainerView(ft.Column):
             self._page.update()
 
             try:
+                generation = self.generation
                 tech = await self.ai.generate_comedy_technique(context_hint=prompt_str)
+                if generation != self.generation:
+                    return
                 self._set_technique_banner(tech)
                 self.primary_btn.disabled = False
             except Exception as ex:
+                if generation != self.generation:
+                    return
                 self.primary_btn.disabled = False
                 self.stop_btn.visible = False
                 self.prompt_title.value = "⚠️ Ошибка генерации приёма"
@@ -661,14 +701,17 @@ class TrainerView(ft.Column):
         ] + [self._make_badge(f"#{t}") for t in tags[:3]]
 
         self.prompt_text.value = prompt_str
-        if k == "qa":
+        if k == "qa" and self.engine.mode == "phr_to_sit":
+            self.prompt_title.value = "Ответ:"
+            self.answer_input.label = "Какой вопрос ему подходит?"
+        elif k == "qa":
             self.prompt_title.value = "Реплика собеседника:"
             self.answer_input.label = "Твой ответ"
         elif k == "quote":
             self.prompt_title.value = "Вспомни или обыграй цитату:"
             self.answer_input.label = "Твой вариант / контекст"
         elif self.engine.mode == "sit_to_phr":
-            self.prompt_title.value = "Ситуация:"
+            self.prompt_title.value = "Контекст:"
             self.answer_input.label = "Что ответишь?"
         else:
             self.prompt_title.value = "Фраза:"
@@ -679,7 +722,7 @@ class TrainerView(ft.Column):
     async def _start_association_round(self):
         if not self.ai.is_configured:
             self._reset_round_ui()
-            self._show_snack("⚠️ Сначала укажи ключ Gemini API во вкладке «Настройки»!")
+            self._show_snack("⚠️ Сначала укажи ключ API во вкладке «Настройки»!")
             self._page.update()
             return
 
@@ -696,12 +739,15 @@ class TrainerView(ft.Column):
         self._page.update()
 
         try:
+            generation = self.generation
             cur_tag = self.engine.selected_tag
             res = await self.ai.generate_association_pair(
                 topic="" if cur_tag == "all" else cur_tag,
                 with_technique=self.use_random_technique,
                 exclude_words=self.used_association_words,
             )
+            if generation != self.generation:
+                return
             w1, w2 = res["word1"], res["word2"]
             self.association_pair = (w1, w2)
             self.used_association_words.extend([w1, w2])
@@ -721,6 +767,8 @@ class TrainerView(ft.Column):
             self.primary_btn.disabled = False
             self._begin_round_state()
         except Exception as ex:
+            if generation != self.generation:
+                return
             self.primary_btn.disabled = False
             self.stop_btn.visible = False
             self.prompt_title.value = "⚠️ Ошибка генерации ассоциаций"
@@ -731,12 +779,14 @@ class TrainerView(ft.Column):
     async def _start_sparring_round(self, continue_dialogue: bool = False):
         if not self.ai.is_configured:
             self._reset_round_ui()
-            self._show_snack("⚠️ Сначала укажи ключ Gemini API во вкладке «Настройки»!")
+            self._show_snack("⚠️ Сначала укажи ключ API во вкладке «Настройки»!")
             self._page.update()
             return
 
         if not continue_dialogue:
             self.sparring_dialogue.clear()
+        elif self.sparring_dialogue and self.sparring_dialogue[-1][0] == "Собеседник":
+            self.sparring_dialogue.append(("Ты", "[пропуск]"))
 
         self.association_pair = None
         self._set_technique_banner(None)
@@ -751,22 +801,26 @@ class TrainerView(ft.Column):
         self._page.update()
 
         try:
+            generation = self.generation
             cur_tag = self.engine.selected_tag
             res = await self.ai.generate_sparring_prompt(
                 topic="" if cur_tag == "all" else cur_tag,
                 with_technique=self.use_random_technique,
-                previous_dialogue=self.sparring_dialogue if continue_dialogue else None,
+                previous_dialogue=self.sparring_dialogue.copy() if continue_dialogue else None,
             )
+            if generation != self.generation:
+                return
             self.sparring_prompt = res["prompt"]
-            self.sparring_tag = res.get("context_tag", "юмор")
+            self.sparring_tag = res.get("context_tag", "")
             self.sparring_dialogue.append(("Собеседник", self.sparring_prompt))
             self._set_technique_banner(res.get("technique"))
 
             turn_num = (len(self.sparring_dialogue) + 1) // 2
             self.badge_row.controls = [
                 self._make_badge(f"🎲 ИИ-спарринг • Ход {turn_num}"),
-                self._make_badge(f"#{self.sparring_tag}"),
             ]
+            if self.sparring_tag:
+                self.badge_row.controls.append(self._make_badge(f"#{self.sparring_tag}"))
             self.prompt_title.value = "Собеседник говорит:"
             self.prompt_text.value = f"«{self.sparring_prompt}»"
             self.answer_input.label = "Твой контр-ответ"
@@ -774,6 +828,8 @@ class TrainerView(ft.Column):
             self.primary_btn.disabled = False
             self._begin_round_state()
         except Exception as ex:
+            if generation != self.generation:
+                return
             self.primary_btn.disabled = False
             self.stop_btn.visible = False
             self.prompt_title.value = "⚠️ Ошибка ИИ-спарринга"
@@ -796,22 +852,20 @@ class TrainerView(ft.Column):
         self.primary_btn.content = ft.Text(self._idle_primary_label(), weight=ft.FontWeight.BOLD)
         self.skip_btn.visible = False
 
+        self.primary_btn.disabled = True
+        generation = self.generation
+        if self.practice_mode == "base":
+            await self.repo.update_round({x.id for x in self.engine.round_items},
+                                         int(timed_out and not user_ans), completed=True)
         if user_ans:
             self.engine.calculate_points(self.remaining_seconds, timed_out)
-            await self.repo.record_practice(self.engine.score)
-            await self.refresh_activity_badge()
-            if self.on_db_updated:
-                await self.on_db_updated()
-        elif timed_out and self.practice_mode == "base" and self.engine.current_prompt:
-            await self.repo.adjust_weight(
-                self.engine.mode,
-                self.engine.current_prompt,
-                1,
-                kind_filter=self.engine.kind_filter,
-                tag_filter=self.engine.selected_tag,
-            )
-            if self.on_db_updated:
-                await self.on_db_updated()
+        await self.repo.record_practice(self.engine.score)
+        await self.refresh_activity_badge()
+        if self.on_db_updated:
+            await self.on_db_updated()
+        if generation != self.generation:
+            return
+        self.primary_btn.disabled = False
 
         if self.practice_mode == "sparring":
             self.sparring_dialogue.append(
@@ -821,120 +875,32 @@ class TrainerView(ft.Column):
         self._render_review(user_ans)
         self._page.update()
 
-    def _is_humor_round(self) -> bool:
-        if self.practice_mode in ("sparring", "association"):
-            return True
-        if self.use_random_technique or self.ai.coach_style == "humor":
-            return True
-        humor_words = {
-            "юмор", "шутка", "шутки", "ирония", "самоирония", "сарказм",
-            "подкол", "гипербола", "абсурд", "импровизация", "панчлайн", "каламбур",
-        }
-        tags = {t.strip().lstrip("#").lower() for t in self.engine.get_current_tags()}
-        if self.ai.use_tags and self.engine.selected_tag and self.engine.selected_tag != "all":
-            tags.add(self.engine.selected_tag.strip().lstrip("#").lower())
-        return bool(tags & humor_words)
-
-    def _build_ai_mode_switcher(
-        self,
-        ai_box: ft.Container,
-        user_ans: str,
-        auto_request: bool = True,
-    ) -> ft.Control | None:
-        if not user_ans.strip():
-            return None
-
-        def on_switch_origin(e):
-            sel = list(e.control.selected)[0]
-            new_flag = (sel == "user")
-            if new_flag != self.build_on_user_answer:
-                self.build_on_user_answer = new_flag
-                if auto_request:
-                    self._start_ai_feedback_request(ai_box, user_ans)
-
-        return ft.SegmentedButton(
-            selected={"user" if self.build_on_user_answer else "scratch"},
-            allow_multiple_selection=False,
-            on_change=on_switch_origin,
-            expand=True,
-            segments=[
-                ft.Segment(value="scratch", label=ft.Text("💡 С нуля", size=11)),
-                ft.Segment(value="user", label=ft.Text("🛠 На основе моего ответа", size=11)),
-            ],
-        )
-
-    def _render_ai_prompt_card(self, ai_box: ft.Container, user_ans: str):
-        """Показывает кнопку ручного запуска ИИ-разбора (без автоматического запроса)."""
-        controls: list[ft.Control] = [
-            ft.Text("🤖 ИИ-тренер Gemini", size=13, weight=ft.FontWeight.BOLD, color=theme.ACCENT_CYAN),
-        ]
-
-        switcher = self._build_ai_mode_switcher(ai_box, user_ans, auto_request=False)
-        if switcher is not None:
-            controls.append(ft.Row([switcher]))
-
-        btn_label = "🤖 Разобрать ответ с ИИ" if user_ans.strip() else "💡 Получить идеи от ИИ"
-        controls.append(
-            ft.FilledTonalButton(
-                content=btn_label,
-                icon=ft.Icons.AUTO_AWESOME,
-                expand=True,
-                on_click=lambda _: self._start_ai_feedback_request(ai_box, user_ans),
-            )
-        )
-
-        if self.practice_mode == "sparring":
-            controls.append(
-                ft.Row(
-                    spacing=8,
-                    controls=[
-                        ft.OutlinedButton(
-                            content="💬 Продолжить диалог",
-                            expand=True,
-                            on_click=lambda _: self._page.run_task(self._start_sparring_round, True),
-                        ),
-                        ft.OutlinedButton(
-                            content="🏁 Завершить",
-                            on_click=self._on_stop_click,
-                        ),
-                    ],
-                )
-            )
-
-        ai_box.content = ft.Column(spacing=8, controls=controls)
-
-    def _start_ai_feedback_request(self, ai_box: ft.Container, user_ans: str):
-        loading_label = (
-            "Gemini докручивает твой ответ..."
-            if (user_ans.strip() and self.build_on_user_answer)
-            else (
-                "Gemini придумывает варианты шуток с нуля..."
-                if self._is_humor_round()
-                else "Gemini анализирует ответ и подбирает варианты..."
-            )
-        )
-        controls: list[ft.Control] = []
-        switcher = self._build_ai_mode_switcher(ai_box, user_ans, auto_request=True)
-        if switcher is not None:
-            controls.append(ft.Row([switcher]))
-
-        controls.append(
-            ft.Row(
-                spacing=10,
-                controls=[
-                    ft.ProgressRing(width=18, height=18, stroke_width=2),
-                    ft.Text(loading_label, size=13),
-                ],
-            )
-        )
-        ai_box.content = ft.Column(spacing=8, controls=controls)
-        self._page.update()
-        self._page.run_task(self._load_ai_feedback, ai_box, user_ans)
+    def snapshot(self, answer):
+        sparring = self.practice_mode == "sparring"
+        base = self.practice_mode == "base"
+        prompt = self.engine.current_prompt
+        kind = self.engine.get_current_kind()
+        tags = self.engine.get_current_tags()
+        if sparring:
+            prompt, kind = self.sparring_prompt, "qa"
+            tags = [self.sparring_tag] if self.sparring_tag else []
+        elif not base:
+            prompt = "Свяжи слова: " + " и ".join(self.association_pair)
+            kind, tags = "association", ["ассоциации"]
+        elif self.engine.mode == "sit_to_phr":
+            tags = self.repo.card_tags(kind, prompt)
+        return dict(id=uuid4().hex, prompt_text=prompt, user_answer=answer,
+                    mode=self.engine.mode if base else "sit_to_phr", card_kind=kind,
+                    tags=tags, is_sparring=sparring, history=self.sparring_dialogue[:-2] if sparring else [],
+                    ids=[x.id for x in self.engine.round_items] if base else [],
+                    technique=(self.current_technique or {}).get("name", ""),
+                    reference_answers=self.engine.get_categorized_variants()[0] if base else [])
 
     def _render_review(self, user_ans: str):
         self.review_container.controls.clear()
         self.review_container.visible = True
 
+        review = self.snapshot(user_ans)
         # 1. Ответ пользователя (сохраняется как личный ответ: is_ai=False)
         user_header_controls = [
             ft.Text("Твой ответ:", size=12, color=ft.Colors.GREY_400, expand=True),
@@ -946,14 +912,7 @@ class TrainerView(ft.Column):
                 icon_size=20,
                 tooltip="Сохранить свой ответ в базу",
             )
-            prompt_snap = self.sparring_prompt if self.practice_mode == "sparring" else (
-                f"Свяжи два слова: «{self.association_pair[0]}» и «{self.association_pair[1]}»"
-                if self.practice_mode == "association" and self.association_pair
-                else self.engine.current_prompt
-            )
-            save_own_btn.on_click = lambda ev, b=save_own_btn, p=user_ans, q=prompt_snap: self._page.run_task(
-                self._save_ai_phrase, q, p, b, False
-            )
+            save_own_btn.on_click = lambda _: save_dialog(self, review, user_ans)
             user_header_controls.append(save_own_btn)
 
         self.review_container.controls.append(
@@ -995,26 +954,17 @@ class TrainerView(ft.Column):
                     )
                 )
 
-            prompt_snapshot = self.engine.current_prompt
-            mode_snapshot = self.engine.mode
-            kind_snapshot = self.engine.kind_filter
-            tag_snapshot = self.engine.selected_tag
-
-            btn_hard = ft.OutlinedButton("😅 Сложно", expand=True)
-            btn_mid = ft.OutlinedButton("👌 Норм", expand=True)
-            btn_easy = ft.OutlinedButton("😎 Легко", expand=True)
-
+            btn_hard = ft.OutlinedButton("Сложно", expand=True)
+            btn_mid = ft.OutlinedButton("Норм", expand=True)
+            btn_easy = ft.OutlinedButton("Легко", expand=True)
+            rated = False
             async def rate_card(delta: int, msg: str, clicked_btn: ft.OutlinedButton):
-                btn_hard.disabled = True
-                btn_mid.disabled = True
-                btn_easy.disabled = True
-                await self.repo.adjust_weight(
-                    mode_snapshot,
-                    prompt_snapshot,
-                    delta,
-                    kind_filter=kind_snapshot,
-                    tag_filter=tag_snapshot,
-                )
+                nonlocal rated
+                if rated:
+                    return
+                rated = True
+                btn_hard.disabled = btn_mid.disabled = btn_easy.disabled = True
+                await self.repo.update_round(set(review["ids"]), delta)
                 clicked_btn.icon = ft.Icons.CHECK
                 if self.on_db_updated:
                     await self.on_db_updated()
@@ -1029,173 +979,18 @@ class TrainerView(ft.Column):
                 ft.Row(spacing=8, controls=[btn_hard, btn_mid, btn_easy])
             )
 
-        # 3. Блок ручного запроса разбора у ИИ (запрос уходит только по нажатию кнопки)
-        if self.ai.is_configured:
-            ai_box = ft.Container(
-                padding=14,
-                border_radius=12,
-                bgcolor=theme.CARD_BG,
-                border=ft.Border.all(1, ft.Colors.with_opacity(0.45, theme.ACCENT_CYAN)),
-            )
-            self._render_ai_prompt_card(ai_box, user_ans)
-            self.review_container.controls.append(ai_box)
-
-    async def _load_ai_feedback(self, container: ft.Container, user_ans: str):
-        try:
-            if self.practice_mode == "sparring":
-                prompt_text = self.sparring_prompt
-                refs = []
-                card_kind = "qa"
-                tags = ["юмор", self.sparring_tag]
-            elif self.practice_mode == "association" and self.association_pair:
-                prompt_text = f"Свяжи два слова в шутку: «{self.association_pair[0]}» и «{self.association_pair[1]}»"
-                refs = []
-                card_kind = "association"
-                tags = ["юмор", "ассоциации"]
-            else:
-                prompt_text = self.engine.current_prompt
-                card_kind = self.engine.get_current_kind()
-                ref_only, _ = self.engine.get_categorized_variants()
-                refs = ref_only
-                tags = list(self.engine.get_current_tags())
-                if self.ai.use_tags and self.engine.selected_tag and self.engine.selected_tag != "all":
-                    if self.engine.selected_tag not in tags:
-                        tags.append(self.engine.selected_tag)
-
-            tech_name = self.current_technique["name"] if self.current_technique else ""
-
-            res = await self.ai.evaluate_answer(
-                prompt_text=prompt_text,
-                user_answer=user_ans,
-                reference_answers=refs,
-                mode=self.engine.mode,
-                card_kind=card_kind,
-                tags=tags,
-                technique=tech_name,
-                is_sparring=(self.practice_mode == "sparring"),
-                build_on_user_answer=self.build_on_user_answer,
-            )
-
-            title = "🎭 ИИ-разбор (режим юмора)" if res.get("humor_mode") else "🤖 ИИ-разбор"
-            score_text = f"Оценка: {res['score']}/10 • {res['verdict']}" if res["score"] > 0 else res["verdict"]
-            sug_header = (
-                "🛠 Варианты на основе твоего ответа:"
-                if (user_ans.strip() and self.build_on_user_answer)
-                else "💡 Варианты ответа от ИИ (с нуля):"
-            )
-
-            sug_rows = []
-            for idx, phrase in enumerate(res.get("suggested_phrases", []), start=1):
-                add_btn = ft.IconButton(
-                    icon=ft.Icons.ADD_CIRCLE_OUTLINE,
-                    icon_color=theme.ACCENT_GREEN,
-                    tooltip="Сохранить эту фразу в базу",
-                )
-                add_btn.on_click = lambda ev, b=add_btn, p=phrase, q=prompt_text: self._page.run_task(
-                    self._save_ai_phrase, q, p, b, True
-                )
-                sug_rows.append(
-                    ft.Container(
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-                        border_radius=10,
-                        bgcolor=ft.Colors.SURFACE_CONTAINER,
-                        content=ft.Row(
-                            spacing=8,
-                            controls=[
-                                ft.Text(f"{idx}. {phrase}", size=13, expand=True, selectable=True),
-                                add_btn,
-                            ],
-                        ),
-                    )
-                )
-
-            extra_controls = []
-            if self.practice_mode == "sparring":
-                extra_controls.append(
-                    ft.Row(
-                        spacing=8,
-                        controls=[
-                            ft.FilledTonalButton(
-                                content="💬 Продолжить диалог",
-                                expand=True,
-                                on_click=lambda _: self._page.run_task(self._start_sparring_round, True),
-                            ),
-                            ft.OutlinedButton(
-                                content="🏁 Завершить",
-                                on_click=self._on_stop_click,
-                            ),
-                        ],
-                    )
-                )
-
-            header_controls: list[ft.Control] = [
-                ft.Text(title, size=13, weight=ft.FontWeight.BOLD, color=theme.ACCENT_CYAN),
-            ]
-            switcher = self._build_ai_mode_switcher(container, user_ans, auto_request=True)
-            if switcher is not None:
-                header_controls.append(ft.Row([switcher]))
-
-            container.content = ft.Column(
-                spacing=8,
-                controls=[
-                    *header_controls,
-                    ft.Text(score_text, size=14, weight=ft.FontWeight.BOLD),
-                    ft.Text(res.get("feedback", ""), size=13, color=ft.Colors.GREY_300),
-                    ft.Divider(height=6),
-                    ft.Text(sug_header, size=12, weight=ft.FontWeight.BOLD),
-                    *sug_rows,
-                    *extra_controls,
-                ],
-            )
+        async def defer(e):
+            await self.repo.defer(review.copy())
+            e.control.content = "Сохранено в «На разбор»"
+            e.control.disabled = True
             self._page.update()
-        except Exception as ex:
-            err_controls: list[ft.Control] = []
-            switcher = self._build_ai_mode_switcher(container, user_ans, auto_request=True)
-            if switcher is not None:
-                err_controls.append(ft.Row([switcher]))
-            err_controls.extend([
-                ft.Text(f"⚠️ Не удалось получить разбор ИИ: {ex}", size=12, color=theme.ACCENT_RED),
-                ft.FilledTonalButton(
-                    content="🔄 Повторить разбор",
-                    on_click=lambda _: self._start_ai_feedback_request(container, user_ans),
-                ),
+
+        self.review_container.controls.extend([
+            ft.FilledTonalButton("Разобрать через ИИ", on_click=lambda _: review_dialog(self, review)),
+            ft.TextButton("Разобрать через ИИ позже", on_click=defer),
+        ])
+        if self.practice_mode == "sparring":
+            self.review_container.controls.extend([
+                ft.OutlinedButton("Продолжить диалог", on_click=lambda _: self._page.run_task(self.start_round, True)),
+                ft.TextButton("Завершить диалог", on_click=self._on_stop_click),
             ])
-            container.content = ft.Column(spacing=8, controls=err_controls)
-            self._page.update()
-
-    async def _save_ai_phrase(
-        self,
-        prompt_text: str,
-        phrase: str,
-        btn: ft.IconButton | None = None,
-        is_ai: bool = True,
-    ):
-        if self.practice_mode == "association":
-            added = await self.repo.add_link(prompt_text, phrase, tags=["юмор", "ассоциации"], is_ai=is_ai, kind="link")
-        elif self.practice_mode == "sparring":
-            added = await self.repo.add_link(self.sparring_prompt, phrase, tags=["юмор", self.sparring_tag], is_ai=is_ai, kind="qa")
-        else:
-            k = self.engine.get_current_kind()
-            tags = list(self.engine.get_current_tags() or ["юмор"])
-            if k == "quote":
-                added = await self.repo.add_link("", phrase, tags=tags, is_ai=is_ai, kind="quote")
-            elif self.engine.mode == "phr_to_sit":
-                added = await self.repo.add_link(phrase, self.engine.current_prompt, tags=tags, is_ai=is_ai, kind=k)
-            else:
-                added = await self.repo.add_link(self.engine.current_prompt, phrase, tags=tags, is_ai=is_ai, kind=k)
-
-        if btn is not None:
-            btn.icon = ft.Icons.CHECK_CIRCLE
-            btn.icon_color = theme.ACCENT_GREEN
-            btn.tooltip = "Уже в базе"
-            btn.disabled = True
-
-        if added:
-            self.refresh_tags()
-            if self.on_db_updated:
-                await self.on_db_updated()
-            self._show_snack("✅ Вариант сохранён в базу!" if is_ai else "✅ Твой ответ сохранён в базу!")
-        else:
-            self._show_snack("ℹ️ Такая карточка уже есть в базе")
-
-        self._page.update()

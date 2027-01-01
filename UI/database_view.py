@@ -1,12 +1,12 @@
-import asyncio
+from uuid import uuid4
+from UI.review_dialog import review_dialog
 import flet as ft
 from Storage.repository import LinkRepository
 from core.ai_service import GeminiService
 from models.link_model import SituationPhraseLink
 from UI import theme
 from UI.edit_dialog import build_edit_link_dialog, build_rename_situation_dialog
-from UI.tag_picker_dialog import build_tag_picker_dialog
-
+from UI.tag_picker_dialog import multi_picker, tag_groups
 
 class DatabaseView(ft.Column):
     PAGE_SIZE = 40
@@ -22,7 +22,7 @@ class DatabaseView(ft.Column):
         self.kind_filter = "all"     # "all", "link", "qa", "quote"
         self.status_filter = "all"   # "all", "hard", "mid", "easy"
         self.special_filter = "all"  # "all", "new", "ref", "ai"
-        self.tag_filter = "all"      # "all" или конкретный тег
+        self.tag_filter = set()
         self.visible_cards_limit = self.PAGE_SIZE
         self.add_kind = "link"
 
@@ -43,7 +43,7 @@ class DatabaseView(ft.Column):
         self.ai_gen_btn = ft.IconButton(
             icon=ft.Icons.AUTO_AWESOME,
             icon_color=theme.ACCENT_CYAN,
-            tooltip="Сгенерировать карточки через Gemini ИИ",
+            tooltip="Сгенерировать карточки через ИИ",
             on_click=self._open_ai_generate_dialog,
         )
 
@@ -98,7 +98,7 @@ class DatabaseView(ft.Column):
         )
 
         self.sit_input = ft.TextField(
-            label="Обстоятельства (ситуация)",
+            label="Контекст",
             multiline=True,
             min_lines=1,
             max_lines=3,
@@ -135,6 +135,7 @@ class DatabaseView(ft.Column):
             border_radius=12,
             content=ft.Column([
                 ft.Row([self.kind_tabs]),
+                ft.Text("Одно поле — черновик. Цитата с контекстом станет связкой.", size=11),
                 self.sit_input,
                 self.phr_input,
                 self.tag_input,
@@ -144,7 +145,8 @@ class DatabaseView(ft.Column):
                     self.save_card_btn,
                     ft.OutlinedButton(content="Скрыть", on_click=self._toggle_add_form),
                 ]),
-            ], spacing=8),
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            expand=True,
         )
 
         self.results_count_text = ft.Text("", size=12, color=ft.Colors.GREY_400)
@@ -161,6 +163,8 @@ class DatabaseView(ft.Column):
         ]
 
     def _apply_add_kind_ui(self, kind_val: str):
+        self.tag_input.value = ""
+        self.ref_checkbox.value = False
         self.add_kind = kind_val
         self.kind_tabs.selected = {kind_val}
         if kind_val == "qa":
@@ -169,19 +173,21 @@ class DatabaseView(ft.Column):
             self.phr_input.label = "Ответ на вопрос"
             self.save_card_btn.content = "Сохранить вопрос–ответ"
         elif kind_val == "quote":
-            self.sit_input.visible = False
-            self.sit_input.value = ""
-            self.phr_input.label = "Цитата или мысль (без ситуации)"
-            self.save_card_btn.content = "Сохранить цитату"
+            self.sit_input.visible = True
+            self.sit_input.label = "Контекст (необязательно)"
+            self.phr_input.label = "Цитата или мысль"
+            self.save_card_btn.content = "Сохранить"
+            self.tag_input.value = ", ".join(self.repo.links[0].tags) if self.repo.links else ""
         else:
             self.sit_input.visible = True
-            self.sit_input.label = "Обстоятельства (ситуация)"
+            self.sit_input.label = "Контекст"
             self.phr_input.label = "Фраза / ответ"
             self.save_card_btn.content = "Сохранить связь"
 
     def _on_add_kind_change(self, e):
         val = list(e.control.selected)[0]
         self._apply_add_kind_ui(val)
+        self._rebuild_tag_suggestions()
         self._page.update()
 
     def _show_snack(self, message: str, action_label: str | None = None, on_action=None):
@@ -194,16 +200,6 @@ class DatabaseView(ft.Column):
         )
         self._page.show_dialog(snack)
 
-        async def auto_hide():
-            await asyncio.sleep(3.5)
-            try:
-                self._page.pop_dialog()
-                self._page.update()
-            except Exception:
-                pass
-
-        self._page.run_task(auto_hide)
-
     def _reset_filters_to_show_new(self):
         self.search_input.value = ""
         self.search_query = ""
@@ -212,12 +208,12 @@ class DatabaseView(ft.Column):
         self.status_filter = "all"
         self.filter_tabs.selected = {"all"}
         self.special_filter = "all"
-        self.tag_filter = "all"
+        self.tag_filter = set()
         self.visible_cards_limit = self.PAGE_SIZE
 
     def _open_ai_generate_dialog(self, e):
         if not self.ai.is_configured:
-            self._show_snack("⚠️ Сначала укажи бесплатный ключ Gemini API во вкладке «Настройки»!")
+            self._show_snack("⚠️ Сначала укажи API-ключ во вкладке «Настройки»!")
             return
 
         gen_kind_tabs = ft.SegmentedButton(
@@ -243,6 +239,8 @@ class DatabaseView(ft.Column):
         cancel_btn = ft.TextButton(content="Отмена")
 
         async def handle_generate(ev):
+            if gen_btn.disabled:
+                return
             topic = (topic_field.value or "").strip()
             selected_kind = list(gen_kind_tabs.selected)[0]
             if len(topic) < 2:
@@ -254,7 +252,7 @@ class DatabaseView(ft.Column):
 
             gen_btn.disabled = True
             cancel_btn.disabled = True
-            status_label.value = "⏳ Gemini генерирует 5 карточек..."
+            status_label.value = "⏳ ИИ генерирует 5 карточек..."
             status_label.color = theme.ACCENT_AMBER
             status_label.visible = True
             self._page.update()
@@ -294,7 +292,8 @@ class DatabaseView(ft.Column):
         cancel_btn.on_click = handle_cancel
 
         dlg = ft.AlertDialog(
-            title=ft.Text("✨ Генератор карточек Gemini", size=18, weight=ft.FontWeight.BOLD),
+            modal=True, scrollable=True,
+            title=ft.Text("✨ Генератор карточек ИИ", size=18, weight=ft.FontWeight.BOLD),
             content=ft.Column([
                 ft.Text(
                     "Выбери формат и напиши тему — ИИ создаст 5 карточек и добавит их наверх списка.",
@@ -310,29 +309,33 @@ class DatabaseView(ft.Column):
         )
         self._page.show_dialog(dlg)
 
-    def _open_db_tag_picker(self):
-        def on_picked(tag_val: str):
-            self.tag_filter = tag_val
-            self.render(reset_limit=True)
+    def _open_card_ai_variants_dialog(
+        self,
+        situation: str,
+        kind: str = "link",
+        phrase: str = "",
+        inherited_tags: list[str] | None = None,
+    ):
+        tags = inherited_tags if kind == "quote" else self.repo.card_tags(kind, situation)
+        review = dict(id=uuid4().hex, prompt_text=phrase if kind == "quote" else situation,
+                      card_kind=kind, mode="phr_to_sit" if kind == "quote" else "sit_to_phr",
+                      user_answer="" if kind == "quote" else phrase, tags=tags or [])
+        review_dialog(self, review, card=True)
 
-        dlg = build_tag_picker_dialog(
-            self._page,
-            tags=self.repo.get_all_tags(),
-            selected_tag=self.tag_filter,
-            on_select_callback=on_picked,
-            include_all_option=True,
-        )
-        self._page.show_dialog(dlg)
+    def _open_db_tag_picker(self):
+        self._page.show_dialog(multi_picker(self._page, self.repo, self.tag_filter, self._select_tag_filter))
 
     def _rebuild_tag_chips(self):
         tags = self.repo.get_all_tags()
         all_items = self.repo.get_all()
         has_ai_cards = any(item.is_ai for item in all_items)
         has_ref_cards = any(item.is_reference for item in all_items)
-        has_new_cards = any(item.practiced_count == 0 for item in all_items)
+        has_new_cards = any(not item.is_draft and item.practiced_count == 0 for item in all_items)
 
-        if self.tag_filter != "all" and self.tag_filter not in tags:
-            self.tag_filter = "all"
+        self.tag_filter.intersection_update(t.casefold() for t in tags)
+        has_drafts = any(x.is_draft for x in all_items)
+        if (self.special_filter == "draft" and not has_drafts) or (self.special_filter == "pending" and not self.repo.pending):
+            self.special_filter = "all"
         if self.special_filter == "ai" and not has_ai_cards:
             self.special_filter = "all"
         if self.special_filter == "ref" and not has_ref_cards:
@@ -342,14 +345,14 @@ class DatabaseView(ft.Column):
 
         self.tag_filter_row.controls.clear()
 
-        if not (tags or has_ai_cards or has_ref_cards or has_new_cards):
+        if not (tags or all_items or self.repo.pending):
             self.tag_filter_row.visible = False
         else:
             self.tag_filter_row.visible = True
 
             if tags:
-                has_tag = (self.tag_filter != "all")
-                tag_btn_label = f"🏷️ #{self.tag_filter} ▾" if has_tag else f"🏷️ Теги ({len(tags)}) ▾"
+                has_tag = bool(self.tag_filter)
+                tag_btn_label = " + ".join(sorted(self.tag_filter)) + " ▾" if has_tag else f"🏷️ Теги ({len(tags)}) ▾"
                 self.tag_filter_row.controls.append(
                     ft.Chip(
                         label=ft.Text(
@@ -369,7 +372,7 @@ class DatabaseView(ft.Column):
                             label=ft.Text("✕ Сбросить тег", size=11),
                             selected=False,
                             show_checkmark=False,
-                            on_click=lambda e: self._select_tag_filter("all"),
+                            on_click=lambda e: self._select_tag_filter(set()),
                         )
                     )
 
@@ -381,8 +384,11 @@ class DatabaseView(ft.Column):
                     on_select=lambda e, v=value: self._select_special_filter(v),
                 )
 
-            if has_new_cards or has_ref_cards or has_ai_cards:
-                self.tag_filter_row.controls.append(make_special_chip("Все метки", "all"))
+            self.tag_filter_row.controls.append(make_special_chip("Все метки", "all"))
+            if self.repo.pending:
+                self.tag_filter_row.controls.append(make_special_chip(f"На разбор · {len(self.repo.pending)}", "pending"))
+            if has_drafts:
+                self.tag_filter_row.controls.append(make_special_chip("Черновики", "draft"))
             if has_new_cards:
                 self.tag_filter_row.controls.append(make_special_chip("🆕 Новые", "new"))
             if has_ref_cards:
@@ -390,14 +396,15 @@ class DatabaseView(ft.Column):
             if has_ai_cards:
                 self.tag_filter_row.controls.append(make_special_chip("🤖 От ИИ", "ai"))
 
-        self._rebuild_tag_suggestions()
+        if self.add_form_container.visible:
+            self._rebuild_tag_suggestions()
 
     def _rebuild_tag_suggestions(self):
         """Живая подсказка похожих тегов по последнему вводимому слову после запятой."""
-        from UI.edit_dialog import DEFAULT_HUMOR_TAGS
+
 
         self.quick_tags_row.controls.clear()
-        all_tags = sorted(set(self.repo.get_all_tags()) | set(DEFAULT_HUMOR_TAGS))
+        all_tags = self.repo.get_all_tags()
 
         if not all_tags:
             self.quick_tags_row.visible = False
@@ -415,9 +422,7 @@ class DatabaseView(ft.Column):
             ]
             matched.sort(key=lambda t: (0 if t.lower().startswith(typing_fragment) else 1, t.lower()))
         else:
-            humor_first = [t for t in DEFAULT_HUMOR_TAGS if t.lower() not in already_selected]
-            others = [t for t in all_tags if t.lower() not in already_selected and t not in DEFAULT_HUMOR_TAGS]
-            matched = humor_first + others
+            matched = []
 
         if not matched:
             self.quick_tags_row.visible = False
@@ -447,7 +452,7 @@ class DatabaseView(ft.Column):
         self._rebuild_tag_suggestions()
         self._page.update()
 
-    def _select_tag_filter(self, tag_val: str):
+    def _select_tag_filter(self, tag_val: set[str]):
         self.tag_filter = tag_val
         self.render(reset_limit=True)
 
@@ -458,7 +463,8 @@ class DatabaseView(ft.Column):
     def _toggle_add_form(self, e=None):
         self.add_form_container.visible = not self.add_form_container.visible
         if self.add_form_container.visible:
-            self._apply_add_kind_ui(self.add_kind)
+            if not self.sit_input.value and not self.phr_input.value:
+                self._apply_add_kind_ui(self.add_kind)
             self._rebuild_tag_suggestions()
         self._page.update()
 
@@ -493,8 +499,8 @@ class DatabaseView(ft.Column):
         if k == "quote" and not p:
             self._show_snack("⚠️ Введи текст цитаты!")
             return
-        if k != "quote" and (not s or not p):
-            self._show_snack("⚠️ Заполни оба поля!")
+        if not (s or p):
+            self._show_snack("⚠️ Заполни хотя бы одно поле")
             return
 
         added = await self.repo.add_link(s, p, tags=t, is_ai=False, is_reference=is_ref, kind=k)
@@ -574,6 +580,7 @@ class DatabaseView(ft.Column):
     def _quick_fill_situation(self, sit_text: str, kind: str = "link"):
         self._apply_add_kind_ui("qa" if kind == "qa" else "link")
         self.sit_input.value = sit_text
+        self.tag_input.value = ", ".join(self.repo.card_tags(self.add_kind, sit_text))
         self.phr_input.value = ""
         self.add_form_container.visible = True
         self._rebuild_tag_suggestions()
@@ -582,6 +589,7 @@ class DatabaseView(ft.Column):
     def _quick_fill_phrase(self, phr_text: str):
         self._apply_add_kind_ui("link")
         self.phr_input.value = phr_text
+        self.tag_input.value = ", ".join(self.repo.parse_tags([t for x in self.repo.links if x.phrase == phr_text for t in x.tags]))
         self.sit_input.value = ""
         self.add_form_container.visible = True
         self._rebuild_tag_suggestions()
@@ -627,10 +635,15 @@ class DatabaseView(ft.Column):
                 )
             )
 
+        if it.is_draft:
+            meta_items.append(ft.Text("Черновик", color=theme.ACCENT_AMBER))
+        for review in self.pending_by_id.get(it.id, []):
+            meta_items.append(ft.TextButton("На разбор", on_click=lambda _, r=review: review_dialog(self, r)))
         for t in it.tags:
             meta_items.append(ft.Text(f"#{t}", size=11, color=theme.ACCENT_CYAN))
 
         meta_row = ft.Row(
+            expand=True,
             wrap=True,
             spacing=6,
             run_spacing=2,
@@ -640,16 +653,28 @@ class DatabaseView(ft.Column):
 
         menu_items = [
             ft.PopupMenuItem(
+                icon=ft.Icons.AUTO_AWESOME,
+                content="🤖 Подобрать ситуации от ИИ" if k == "quote" else "🤖 Варианты от ИИ",
+                on_click=lambda e, obj=it, kind_val=k: self._open_card_ai_variants_dialog(
+                    situation=obj.situation,
+                    kind=kind_val,
+                    phrase=obj.phrase,
+                    inherited_tags=obj.tags,
+                ),
+            ),
+            ft.PopupMenuItem(
                 icon=ft.Icons.EDIT_OUTLINED,
-                content="Редактировать",
+                content="Дозаполнить" if it.is_draft else "Редактировать",
                 on_click=lambda e, obj=it: self._open_edit_link(obj),
             ),
         ]
-        if k != "qa":
+        if it.is_draft:
+            menu_items.pop(0)
+        elif k != "qa":
             menu_items.append(
                 ft.PopupMenuItem(
                     icon=ft.Icons.ADD_LINK,
-                    content="Привязать ситуацию" if k == "quote" else "Добавить другую ситуацию",
+                    content="Добавить контекст" if k == "quote" else "Добавить другой контекст",
                     on_click=lambda e, p=it.phrase: self._quick_fill_phrase(p),
                 )
             )
@@ -700,7 +725,7 @@ class DatabaseView(ft.Column):
                     ),
                     ft.Container(
                         padding=ft.Padding.only(right=8),
-                        content=ft.Text(it.phrase, size=14, color=ft.Colors.WHITE),
+                        content=ft.Text(it.phrase or "Ответ пока не заполнен", size=14, color=ft.Colors.WHITE),
                     ),
                 ],
             ),
@@ -714,6 +739,27 @@ class DatabaseView(ft.Column):
         self.db_list_view.controls.clear()
         all_links = self.repo.get_all()
 
+        self.pending_by_id = {}
+        for review in self.repo.pending:
+            for item_id in review.get("ids", []):
+                self.pending_by_id.setdefault(item_id, []).append(review)
+
+        if self.special_filter == "pending":
+            for review in self.repo.pending:
+                if self.kind_filter != "all" and review["card_kind"] != self.kind_filter:
+                    continue
+                if not self.tag_filter <= {t.casefold() for t in review.get("tags", [])}:
+                    continue
+                if self.search_query not in (review["prompt_text"] + " " + review["user_answer"]).lower():
+                    continue
+                self.db_list_view.controls.append(ft.Container(padding=12, bgcolor=theme.CARD_BG, border_radius=12,
+                    content=ft.Column([ft.Text(review["prompt_text"], weight="bold"), ft.Text(review["user_answer"]),
+                        ft.FilledTonalButton("Разобрать через ИИ", on_click=lambda _, r=review: review_dialog(self, r))])))
+            self.results_count_text.value = f"Отложено: {len(self.db_list_view.controls)}"
+            self._page.update()
+            return
+
+        groups = tag_groups(all_links)
         filtered_links = []
         for item in all_links:
             k = getattr(item, "kind", "link")
@@ -721,13 +767,15 @@ class DatabaseView(ft.Column):
                 continue
             if self.status_filter != "all" and theme.get_status_code(item.weight) != self.status_filter:
                 continue
-            if self.special_filter == "new" and item.practiced_count != 0:
+            if self.special_filter == "draft" and not item.is_draft:
+                continue
+            if self.special_filter == "new" and (item.is_draft or item.practiced_count != 0):
                 continue
             if self.special_filter == "ai" and not item.is_ai:
                 continue
             if self.special_filter == "ref" and not item.is_reference:
                 continue
-            if self.tag_filter != "all" and self.tag_filter not in item.tags:
+            if not self.tag_filter <= groups[item.group_key]:
                 continue
 
             if self.search_query:
@@ -742,7 +790,7 @@ class DatabaseView(ft.Column):
                     continue
             filtered_links.append(item)
 
-        self.results_count_text.value = f"Найдено карточек: {len(filtered_links)} из {len(all_links)}"
+        self.results_count_text.value = f"Карточек: {len({x.group_key for x in filtered_links})} из {len(groups)} · записей: {len(filtered_links)}"
 
         if not filtered_links:
             self.db_list_view.controls.append(
@@ -755,11 +803,10 @@ class DatabaseView(ft.Column):
             self._page.update()
             return
 
-        # Сначала группируем все отфильтрованные карточки, чтобы группы не разрывались между страницами
         grouped: dict[tuple[str, str], list[SituationPhraseLink]] = {}
         for item in filtered_links:
             k = getattr(item, "kind", "link")
-            group_key = ("quote", "") if k == "quote" else (k, item.situation)
+            group_key = item.group_key
             grouped.setdefault(group_key, []).append(item)
 
         shown_cards = 0
@@ -767,9 +814,12 @@ class DatabaseView(ft.Column):
             if shown_cards >= self.visible_cards_limit:
                 break
 
+            sit = items[0].situation
             phrase_cards = [self._build_phrase_card(it) for it in items]
 
-            if group_kind == "quote":
+            if not sit and group_kind != "quote":
+                header_row = ft.Text("Не заполнен вопрос" if group_kind == "qa" else "Не заполнен контекст")
+            elif group_kind == "quote":
                 header_row = ft.Row([
                     ft.Text(
                         "📜 Цитаты и мысли (без ситуации)",
@@ -789,8 +839,11 @@ class DatabaseView(ft.Column):
             else:
                 prefix = "❓" if group_kind == "qa" else "📍"
                 header_color = theme.ACCENT_CYAN if group_kind == "qa" else theme.ACCENT_BLUE
-                edit_tip = "Изменить текст вопроса" if group_kind == "qa" else "Изменить текст ситуации для всех фраз"
-                add_tip = "Добавить ещё вариант ответа" if group_kind == "qa" else "Добавить ещё фразу к этой ситуации"
+                edit_tip = "Изменить текст вопроса" if group_kind == "qa" else "Изменить контекст для всех фраз"
+                ai_tip = "Добавить варианты ответа от ИИ" if group_kind == "qa" else "Добавить варианты фраз от ИИ"
+                add_tip = "Добавить ещё вариант ответа" if group_kind == "qa" else "Добавить ещё фразу к этому контексту"
+
+                group_tags = [t for it in items for t in it.tags]
 
                 header_row = ft.Row([
                     ft.Text(
@@ -799,6 +852,18 @@ class DatabaseView(ft.Column):
                         size=15,
                         color=header_color,
                         expand=True,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.AUTO_AWESOME,
+                        tooltip=ai_tip,
+                        icon_size=18,
+                        icon_color=theme.ACCENT_CYAN,
+                        on_click=lambda e, s=sit, gk=group_kind, gt=group_tags, p=items[0].phrase: self._open_card_ai_variants_dialog(
+                            situation=s,
+                            phrase=p,
+                            kind=gk,
+                            inherited_tags=gt,
+                        ),
                     ),
                     ft.IconButton(
                         icon=ft.Icons.EDIT_OUTLINED,

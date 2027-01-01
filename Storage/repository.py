@@ -1,7 +1,9 @@
 import json
+from uuid import uuid4
+from core.providers import MODELS
 from datetime import date, timedelta
 import flet as ft
-from models.link_model import SituationPhraseLink
+from models.link_model import SituationPhraseLink, parse_tags
 from core.defaults import DEFAULT_LINKS
 
 
@@ -10,6 +12,8 @@ class LinkRepository:
 
     def __init__(self):
         self.prefs = ft.SharedPreferences()
+        self.pending = []
+        self.load_error = ""
         self.links: list[SituationPhraseLink] = []
 
     @classmethod
@@ -19,59 +23,88 @@ class LinkRepository:
             return k
         return "quote" if not situation.strip() else "link"
 
+    parse_tags = staticmethod(parse_tags)
+
+    def card_tags(self, kind, context):
+        return parse_tags([t for item in self.links
+                           if item.kind == kind and item.situation.casefold() == context.strip().casefold()
+                           for t in item.tags]) if context.strip() else []
+
     @staticmethod
-    def parse_tags(raw_tags: str | list[str]) -> list[str]:
-        if isinstance(raw_tags, list):
-            parts = raw_tags
-        else:
-            parts = raw_tags.split(",")
-        result: list[str] = []
-        seen: set[str] = set()
-        for part in parts:
-            clean = str(part).strip().lstrip("#").strip()
-            if clean and clean.lower() not in seen:
-                seen.add(clean.lower())
-                result.append(clean)
-        return result
+    def _decode(data):
+        if isinstance(data, list):
+            data = {"links": data}
+        if not isinstance(data, dict) or not isinstance(data.get("links"), list):
+            raise ValueError("Нет списка карточек")
+        if int(data.get("version", 3)) > 4:
+            raise ValueError("Обновите приложение для этой версии базы")
+        links = [SituationPhraseLink.from_dict(row) for row in data["links"]]
+        if len({x.id for x in links}) != len(links):
+            raise ValueError("Повторяются идентификаторы записей")
+        pending = data.get("pending", [])
+        if not isinstance(pending, list):
+            raise ValueError("Ошибка списка разборов")
+        for review in pending:
+            if not isinstance(review, dict) or not all(isinstance(review.get(k), str)
+                    for k in ("id", "prompt_text", "user_answer", "card_kind", "mode")):
+                raise ValueError("Ошибка отложенного разбора")
+            if (not review["id"] or not review["prompt_text"].strip()
+                    or review["card_kind"] not in ("link", "qa", "quote", "association")
+                    or review["mode"] not in ("sit_to_phr", "phr_to_sit")
+                    or any(not isinstance(review.get(k, ""), str) for k in ("technique", "context"))
+                    or any(not isinstance(review.get(k, False), bool) for k in ("is_sparring", "build_on_user_answer"))):
+                raise ValueError("Неверные параметры разбора")
+            for key in ("tags", "selected_tags", "reference_answers", "ids"):
+                seq = review.get(key, [])
+                if not isinstance(seq, list) or not all(isinstance(v, str) for v in seq):
+                    raise ValueError("Ошибка полей разбора")
+            history = review.get("history", [])
+            if not isinstance(history, list) or not all(isinstance(turn, list) and len(turn) == 2
+                    and all(isinstance(v, str) for v in turn) for turn in history):
+                raise ValueError("Ошибка истории")
+        if len({r["id"] for r in pending}) != len(pending):
+            raise ValueError("Повторяются отложенные разборы")
+        return links, pending
 
     async def load(self):
-        raw_data = await self.prefs.get("my_links")
-        if raw_data:
-            try:
-                parsed = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
-                self.links = [SituationPhraseLink.from_dict(item) for item in parsed]
-            except Exception:
-                self.links = [
-                    SituationPhraseLink(
-                        x.situation,
-                        x.phrase,
-                        x.weight,
-                        0,
-                        list(x.tags),
-                        False,
-                        x.is_reference,
-                        getattr(x, "kind", "link"),
-                    )
-                    for x in DEFAULT_LINKS
-                ]
-        else:
-            self.links = [
-                SituationPhraseLink(
-                    x.situation,
-                    x.phrase,
-                    x.weight,
-                    0,
-                    list(x.tags),
-                    False,
-                    x.is_reference,
-                    getattr(x, "kind", "link"),
-                )
-                for x in DEFAULT_LINKS
-            ]
+        raw = await self.prefs.get("my_links")
+        if raw is None:
+            self.links = [SituationPhraseLink.from_dict(x.to_dict()) for x in DEFAULT_LINKS]
+            await self.save()
+            return
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            self.links, self.pending = self._decode(data)
+        except (ValueError, TypeError, OverflowError) as error:
+            self.load_error = f"База не открылась. Исходные данные сохранены. {error}"
+            return
+        if isinstance(data, list):
+            await self.prefs.set("links_before_v4", raw)
+            await self.save()
+
+    def _data(self):
+        return {"version": 4, "links": [x.to_dict() for x in self.links], "pending": self.pending}
 
     async def save(self):
-        json_str = json.dumps([item.to_dict() for item in self.links], ensure_ascii=False)
-        await self.prefs.set("my_links", json_str)
+        if self.load_error:
+            raise ValueError(self.load_error)
+        await self.prefs.set("my_links", json.dumps(self._data(), ensure_ascii=False))
+
+    async def defer(self, review):
+        self.pending = [review] + [r for r in self.pending if r["id"] != review["id"]]
+        await self.save()
+
+    async def resolve(self, review_id):
+        self.pending = [r for r in self.pending if r["id"] != review_id]
+        await self.save()
+
+    async def update_round(self, ids, delta=0, *, completed=False):
+        for item in self.links:
+            if item.id in ids and not item.is_draft:
+                item.weight = min(10, max(1, item.weight + delta))
+                if completed:
+                    item.practiced_count += 1
+        await self.save()
 
     # --- Экспорт и импорт базы ---
 
@@ -80,14 +113,13 @@ class LinkRepository:
         last_date = await self.prefs.get("stat_last_date") or ""
         payload = {
             "app": "TalkSprint",
-            "version": 3,
+            **self._data(),
             "stats": {
                 "streak": act["streak"],
                 "best_score": act["best_score"],
                 "today_count": act["today_count"],
                 "last_date": str(last_date),
             },
-            "links": [item.to_dict() for item in self.links],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
@@ -101,6 +133,24 @@ class LinkRepository:
         except json.JSONDecodeError:
             return False, "Неверный формат JSON. Проверь, что текст скопирован полностью."
 
+        try:
+            incoming_links, pending = self._decode(parsed)
+            if isinstance(parsed, dict) and "stats" in parsed:
+                stats = parsed["stats"]
+                if not isinstance(stats, dict):
+                    raise ValueError("Ошибка статистики")
+                for key in ("streak", "best_score", "today_count"):
+                    if int(stats.get(key, 0)) < 0:
+                        raise ValueError("Отрицательный счётчик")
+                if stats.get("last_date"):
+                    date.fromisoformat(stats["last_date"])
+        except (ValueError, TypeError, OverflowError) as error:
+            return False, f"Импорт отменён. {error}"
+        if not incoming_links and not pending and not (isinstance(parsed, dict) and "stats" in parsed):
+            return False, "В файле нет записей."
+        if self.load_error:
+            await self.prefs.set("damaged_links", await self.prefs.get("my_links"))
+            self.load_error = ""
         stats_restored = False
         if isinstance(parsed, dict) and isinstance(parsed.get("stats"), dict):
             st = parsed["stats"]
@@ -129,13 +179,6 @@ class LinkRepository:
             except (ValueError, TypeError):
                 pass
 
-        if isinstance(parsed, dict) and isinstance(parsed.get("links"), list):
-            raw_items = parsed["links"]
-        elif isinstance(parsed, list):
-            raw_items = parsed
-        else:
-            return False, "В JSON не найден список карточек."
-
         existing_map: dict[tuple[str, str, str], SituationPhraseLink] = {
             (
                 item.kind,
@@ -148,29 +191,14 @@ class LinkRepository:
         added_count = 0
         merged_count = 0
 
-        for entry in raw_items:
-            if not isinstance(entry, dict):
-                continue
-            incoming = SituationPhraseLink.from_dict(entry)
-            k = self.normalize_kind(incoming.kind, incoming.situation)
-            s = "" if k == "quote" else incoming.situation.strip()
-            p = incoming.phrase.strip()
-
-            if not p:
-                continue
-            if k != "quote" and not s:
-                continue
-
-            incoming.kind = k
-            incoming.situation = s
-            incoming.phrase = p
-            incoming.tags = self.parse_tags(incoming.tags)
-            incoming.weight = max(1, min(10, int(incoming.weight)))
-            incoming.practiced_count = max(0, int(incoming.practiced_count))
-
-            key = (k, s.lower(), p.lower())
+        occupied = {x.id for x in self.links}
+        remap = {}
+        additions = []
+        for incoming in incoming_links:
+            key = (incoming.kind, incoming.situation.lower(), incoming.phrase.lower())
             if key in existing_map:
                 target = existing_map[key]
+                remap[incoming.id] = target.id
                 target.practiced_count = max(target.practiced_count, incoming.practiced_count)
                 target.weight = incoming.weight
                 target.tags = self.parse_tags(target.tags + incoming.tags)
@@ -178,24 +206,27 @@ class LinkRepository:
                 target.is_reference = target.is_reference or incoming.is_reference
                 merged_count += 1
             else:
-                self.links.insert(0, incoming)
+                if incoming.id in occupied:
+                    remap[incoming.id] = incoming.id = uuid4().hex
+                occupied.add(incoming.id)
+                additions.append(incoming)
                 existing_map[key] = incoming
                 added_count += 1
 
-        if added_count == 0 and merged_count == 0 and not stats_restored:
-            return False, "В файле не найдено корректных карточек для импорта."
+        self.links[:0] = additions
+        known = {r["id"] for r in self.pending}
+        for review in pending:
+            if review["id"] not in known:
+                review["ids"] = [remap.get(i, i) for i in review.get("ids", [])]
+                self.pending.append(review)
+                known.add(review["id"])
 
         await self.save()
         extra = " Прогресс (серия и рекорд) восстановлен." if stats_restored else ""
         return True, f"Добавлено новых: {added_count}, обновлено: {merged_count}.{extra}"
 
     def get_all_tags(self) -> list[str]:
-        tags: set[str] = set()
-        for item in self.links:
-            for t in item.tags:
-                if t.strip():
-                    tags.add(t.strip())
-        return sorted(tags, key=lambda t: t.lower())
+        return sorted(parse_tags([t for x in self.links for t in x.tags]), key=str.casefold)
 
     def exists(
         self,
@@ -225,13 +256,13 @@ class LinkRepository:
         kind: str = "link",
     ) -> bool:
         k = self.normalize_kind(kind, situation)
-        s = "" if k == "quote" else situation.strip()
+        s = situation.strip()
+        if k == "quote" and s:
+            k = "link"
         p = phrase.strip()
         t_list = self.parse_tags(tags)
 
-        if not p:
-            return False
-        if k != "quote" and not s:
+        if not (p or s):
             return False
         if self.exists(s, p, kind=k):
             return False
@@ -271,7 +302,7 @@ class LinkRepository:
     ) -> bool:
         raw_s = new_situation.strip()
         p = new_phrase.strip()
-        if not p:
+        if not (p or raw_s):
             return False
 
         if new_kind is not None:
@@ -281,9 +312,9 @@ class LinkRepository:
         else:
             k = self.normalize_kind(link.kind, raw_s)
 
-        s = "" if k == "quote" else raw_s
-        if k != "quote" and not s:
-            return False
+        s = raw_s
+        if s and k == "quote":
+            k = "link"
 
         t_list = self.parse_tags(new_tags)
         ref_val = link.is_reference if is_reference is None else bool(is_reference)
@@ -300,6 +331,8 @@ class LinkRepository:
         if self.exists(s, p, exclude=link, kind=k):
             return False
 
+        if link.kind == "quote" and k == "link" and s:
+            return await self.add_link(s, p, t_list, link.is_ai, ref_val, "link")
         link.kind = k
         link.situation = s
         link.phrase = p
@@ -320,15 +353,18 @@ class LinkRepository:
         target_map: dict[tuple[str, str], SituationPhraseLink] = {
             (item.kind, item.phrase.strip().lower()): item
             for item in self.links
-            if item.situation == new_s and item.kind != "quote"
+            if item.situation.casefold() == new_s.casefold() and item.situation.casefold() != old_situation.casefold() and item.kind != "quote"
         }
 
         updated_links: list[SituationPhraseLink] = []
         for item in self.links:
-            if item.kind != "quote" and item.situation == old_situation and (kind is None or item.kind == kind):
+            if item.kind != "quote" and item.situation.casefold() == old_situation.casefold() and (kind is None or item.kind == kind):
                 key = (item.kind, item.phrase.strip().lower())
                 if key in target_map:
                     existing = target_map[key]
+                    for review in self.pending:
+                        review["ids"] = list(dict.fromkeys(
+                            existing.id if ref == item.id else ref for ref in review.get("ids", [])))
                     existing.practiced_count += item.practiced_count
                     existing.weight = max(existing.weight, item.weight)
                     existing.tags = self.parse_tags(existing.tags + item.tags)
@@ -488,8 +524,11 @@ class LinkRepository:
     # --- Настройки Gemini API ---
 
     async def get_ai_settings(self) -> dict:
-        api_key = await self.prefs.get("gemini_api_key") or ""
-        model = await self.prefs.get("gemini_model") or "gemini-3-flash-preview"
+        provider = await self.prefs.get("ai_provider") or "gemini"
+        if provider not in MODELS:
+            provider = "gemini"
+        api_key = await self.prefs.get(provider + "_api_key") or ""
+        model = await self.prefs.get(provider + "_model") or MODELS[provider][0]
         use_ref_raw = await self.prefs.get("gemini_use_reference")
         use_tags_raw = await self.prefs.get("gemini_use_tags")
         use_reference = True if use_ref_raw is None else (str(use_ref_raw).lower() == "true")
@@ -512,6 +551,7 @@ class LinkRepository:
         gen_topics_hint = await self.prefs.get("gemini_gen_topics_hint") or ""
 
         return {
+            "provider": provider,
             "api_key": str(api_key),
             "model": str(model),
             "suggestions_count": count,
@@ -526,8 +566,10 @@ class LinkRepository:
         }
 
     async def save_ai_settings(self, settings: dict):
-        await self.prefs.set("gemini_api_key", str(settings.get("api_key", "")).strip())
-        await self.prefs.set("gemini_model", str(settings.get("model", "gemini-3-flash-preview")).strip())
+        provider = settings.get("provider", "gemini")
+        await self.prefs.set("ai_provider", provider)
+        await self.prefs.set(provider + "_api_key", settings.get("api_key", "").strip())
+        await self.prefs.set(provider + "_model", settings.get("model") or MODELS[provider][0])
         cnt = max(1, min(5, int(settings.get("suggestions_count", 3))))
         await self.prefs.set("gemini_suggestions_count", str(cnt))
         await self.prefs.set("gemini_use_reference", "true" if settings.get("use_reference", True) else "false")

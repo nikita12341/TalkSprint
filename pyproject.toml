@@ -1,15 +1,16 @@
 [project]
 name = "talksprint"
-version = "1.0.0"
+version = "2.0.0"
 description = "Тренажер живой речи и коммуникации"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "flet>=0.80.0",
-    "flet-notifications",
+    "flet>=1.2.0,<2",
+    "flet-notifications>=1.2.0,<2",
 ]
 
 [tool.flet]
+build_number = 3
 org = "com.talksprint"
 product = "TalkSprint"
 company = "TalkSprint"
